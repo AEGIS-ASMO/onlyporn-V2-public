@@ -22,7 +22,7 @@ const catalogs = [
   ...epornerCatalogs,
   ...xhamsterCatalogs,
   ...spankbangCatalogs,
-  ...missavCatalog,
+  missavCatalog,
   xvideosCatalog
 ];
 
