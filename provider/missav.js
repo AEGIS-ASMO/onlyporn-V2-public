@@ -48,6 +48,36 @@ const CATEGORY_TTL = 1000 * 60 * 30;
 
 class MissavProvider extends Provider {
 
+/* =========================
+   🔥 BLOCK DETECTION
+========================= */
+isBlocked(html) {
+  if (!html || html.length < 1500) return true;
+
+  return (
+    html.includes('Just a moment') ||
+    html.includes('Checking your browser') ||
+    html.includes('cf-browser-verification') ||
+    html.includes('Cloudflare') ||
+    html.includes('<title>Access denied') ||
+    html.includes('captcha')
+  );
+}
+
+/* =========================
+   🔥 RANDOM USER AGENT
+========================= */
+randomUA() {
+  const agents = [
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122 Safari/537.36',
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/121 Safari/537.36',
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 Version/16 Mobile Safari/604.1'
+  ];
+
+  return agents[Math.floor(Math.random() * agents.length)];
+}
+
   constructor() {
     super('', 'missav', 10);
     this.currentBase = MIRRORS[0];
@@ -61,59 +91,74 @@ class MissavProvider extends Provider {
      🔥 COOKIE WARMUP (CRITICAL)
   ========================= */
   async warmup(base) {
-    try {
-      await client.get(base, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0',
-          'Accept': 'text/html',
-        }
-      });
-    } catch {}
-  }
+  try {
+    await client.get(base, {
+      headers: {
+        'User-Agent': this.randomUA(),
+        'Accept': 'text/html',
+        'Accept-Language': 'en-US,en;q=0.9',
+      }
+    });
+  } catch {}
+}
 
   /* =========================
      🔥 AXIOS FETCH WITH FALLBACK (IMPROVED)
   ========================= */
   async fetchWithFallback(path = '') {
-    for (const base of MIRRORS) {
+  for (const base of MIRRORS) {
+
+    for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        // 🔥 STEP 1: warmup cookies
         await this.warmup(base);
 
         const url = path.startsWith('http') ? path : base + path;
 
         const res = await client.get(url, {
           headers: {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
-            'Accept': 'text/html,application/xhtml+xml',
+            'User-Agent': this.randomUA(),
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
             'Accept-Language': 'en-US,en;q=0.9',
             'Referer': base + '/',
             'Origin': base,
+            'Connection': 'keep-alive',
+            'Upgrade-Insecure-Requests': '1',
           },
           validateStatus: () => true
         });
 
         const html = res.data;
 
-        // 🔥 STRONG VALIDATION (prevents fake HTML / bot pages)
+        // 🚫 BLOCKED / CLOUDFLARE
+        if (res.status === 403 || this.isBlocked(html)) {
+          logger.warn({ base, attempt }, 'MissAV blocked/challenge');
+          continue;
+        }
+
+        // ✅ VALID HTML CHECK
         if (
           html &&
           html.length > 2000 &&
-          html.includes('thumbnail')
+          (
+            html.includes('thumbnail') ||
+            html.includes('video') ||
+            html.includes('playlist')
+          )
         ) {
           this.currentBase = base;
           return html;
         }
 
-        logger.warn({ base }, 'MissAV returned invalid HTML');
+        logger.warn({ base }, 'MissAV invalid structure');
 
       } catch (err) {
-        logger.warn({ base }, 'MissAV mirror failed');
+        logger.warn({ base, attempt }, 'MissAV mirror failed');
       }
     }
-
-    throw new Error('All MissAV mirrors failed');
   }
+
+  throw new Error('All MissAV mirrors failed');
+}
 
   /* =========================
      URL HANDLING
@@ -215,9 +260,18 @@ class MissavProvider extends Provider {
 
       const html = await this.fetch(url);
 
-      logger.info({ length: html?.length }, 'HTML length');
+if (this.isBlocked(html)) {
+  logger.error('MissAV blocked HTML in catalog');
+  return { metas: [] };
+}
 
-      const metas = this.getCatalogMetas(html);
+logger.info({ length: html?.length }, 'HTML length');
+
+const metas = this.getCatalogMetas(html);
+
+if (!metas.length) {
+  logger.warn('MissAV parsed 0 metas (structure changed?)');
+}
 
       logger.info({ count: metas.length }, 'Parsed metas');
 
@@ -265,6 +319,11 @@ class MissavProvider extends Provider {
   async getMetadata({ id }) {
     try {
       const html = await this.fetch(id);
+
+if (this.isBlocked(html)) {
+  logger.error('MissAV blocked HTML in metadata');
+  return null;
+}
       const { metaResponse } = this.parseVideoPage({ id, html });
       return metaResponse;
     } catch (err) {
