@@ -4,10 +4,12 @@
   "id": "missav",
   "extra": [
     {
-      "name": "search"
+      "name": "search",
+      "isRequired": false
     },
     {
       "name": "genre",
+      "isRequired": false,
       "options": [
         "Uncensored leak",
         "Most viewed today",
@@ -16,7 +18,8 @@
       ]
     },
     {
-      "name": "skip"
+      "name": "skip",
+      "isRequired": false
     }
   ],
   "extraSupported": [
