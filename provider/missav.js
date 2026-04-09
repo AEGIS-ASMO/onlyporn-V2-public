@@ -4,7 +4,7 @@ const { meta } = require('../model');
 const Provider = require('./provider');
 
 /* =========================
-   🔥 MIRRORS (UPDATED)
+   🔥 MIRRORS
 ========================= */
 const MIRRORS = [
   'https://missav.ws',
@@ -13,9 +13,7 @@ const MIRRORS = [
   'https://missav.live'
 ];
 
-/* =========================
-   CATEGORY SLUGS
-========================= */
+/* ========================= */
 const CATEGORY_SLUGS = {
   'Uncensored leak': 'uncensored-leak',
   'Most viewed today': 'today-hot',
@@ -23,9 +21,6 @@ const CATEGORY_SLUGS = {
   'Monthly hot': 'monthly-hot',
 };
 
-/* =========================
-   STATIC FALLBACK
-========================= */
 const STATIC_FALLBACK = {
   'uncensored-leak': '/dm628/en/uncensored-leak',
   'today-hot': '/dm291/en/today-hot',
@@ -33,9 +28,6 @@ const STATIC_FALLBACK = {
   'monthly-hot': '/dm263/en/monthly-hot',
 };
 
-/* =========================
-   CACHE
-========================= */
 const categoryCache = new Map();
 const CATEGORY_TTL = 1000 * 60 * 30;
 
@@ -53,7 +45,7 @@ class MissavProvider extends Provider {
   }
 
   /* =========================
-     🔥 FETCH WITH FALLBACK
+     🔥 FETCH WITH FALLBACK (ANTI-BOT)
   ========================= */
   async fetchWithFallback(path = '') {
     for (const base of MIRRORS) {
@@ -62,8 +54,12 @@ class MissavProvider extends Provider {
 
         const res = await fetch(url, {
           headers: {
-            'user-agent': 'Mozilla/5.0',
-            'referer': base
+            'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122 Safari/537.36',
+            'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+            'accept-language': 'en-US,en;q=0.9',
+            'referer': base,
+            'origin': base,
+            'cache-control': 'no-cache'
           }
         });
 
@@ -85,7 +81,7 @@ class MissavProvider extends Provider {
   }
 
   /* =========================
-     🔥 CRITICAL FIX (URL HANDLING)
+     URL HANDLING
   ========================= */
   async fetch(url) {
     try {
@@ -163,21 +159,50 @@ class MissavProvider extends Provider {
   }
 
   handlePagination(url, { extra: { skip } }) {
-    const prefix = url.indexOf('?') !== -1 ? '&' : '?';
+    const prefix = url.includes('?') ? '&' : '?';
     return `${prefix}page=${this.page(skip)}`;
   }
 
   /* =========================
-     CATALOG
+     🔥 CUSTOM CATALOG (NO AXIOS)
   ========================= */
+  async handleCatalog(args) {
+    try {
+      let url;
+
+      if (args.extra?.search) {
+        url = this.handleSearch(args);
+      } else if (args.extra?.genre) {
+        url = await this.handleGenre(args);
+      } else {
+        url = this.getInitialUrl();
+      }
+
+      if (args.extra?.skip) {
+        url += this.handlePagination(url, args);
+      }
+
+      logger.info({ url }, 'MissAV fetching catalog');
+
+      const html = await this.fetch(url);
+      const metas = this.getCatalogMetas(html);
+
+      return { metas };
+
+    } catch (err) {
+      logger.error(err, 'MissAV catalog failed');
+      return { metas: [] };
+    }
+  }
+
+  /* ========================= */
+
   getCatalogMetas(html) {
     const $ = load(html);
     const metas = [];
 
     $('div.thumbnail.group')
-      .filter((_, e) => {
-        return $(e).children('div').first().children().length !== 0;
-      })
+      .filter((_, e) => $(e).children('div').first().children().length !== 0)
       .each((_, element) => {
 
         const $children = $(element).children();
@@ -201,9 +226,18 @@ class MissavProvider extends Provider {
     return metas;
   }
 
-  async getMetadata(args) {
-    return super.getMetadata(args)
-      .then(meta => meta.metaResponse);
+  /* =========================
+     🔥 CUSTOM METADATA (NO AXIOS)
+  ========================= */
+  async getMetadata({ id }) {
+    try {
+      const html = await this.fetch(id);
+      const { metaResponse } = this.parseVideoPage({ id, html });
+      return metaResponse;
+    } catch (err) {
+      logger.error(err, 'MissAV metadata failed');
+      return null;
+    }
   }
 
   /* =========================
@@ -263,9 +297,8 @@ class MissavProvider extends Provider {
     };
   }
 
-  /* =========================
-     STREAM TRANSFORM
-  ========================= */
+  /* ========================= */
+
   transformStream(url, stream) {
     return {
       ...stream,
