@@ -4,6 +4,19 @@ const { meta } = require('../model');
 const Provider = require('./provider');
 
 /* =========================
+   🔥 AXIOS (ANTI-BOT FIX)
+========================= */
+const axios = require('axios');
+const { wrapper } = require('axios-cookiejar-support');
+const { CookieJar } = require('tough-cookie');
+
+const jar = new CookieJar();
+const client = wrapper(axios.create({
+  jar,
+  timeout: 15000,
+}));
+
+/* =========================
    🔥 MIRRORS
 ========================= */
 const MIRRORS = [
@@ -45,27 +58,31 @@ class MissavProvider extends Provider {
   }
 
   /* =========================
-     🔥 FETCH WITH FALLBACK (ANTI-BOT)
+     🔥 AXIOS FETCH WITH FALLBACK
   ========================= */
   async fetchWithFallback(path = '') {
     for (const base of MIRRORS) {
       try {
-        const url = base + path;
+        const url = path.startsWith('http') ? path : base + path;
 
-        const res = await fetch(url, {
+        const res = await client.get(url, {
           headers: {
-            'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122 Safari/537.36',
-            'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
-            'accept-language': 'en-US,en;q=0.9',
-            'referer': base,
-            'origin': base,
-            'cache-control': 'no-cache'
-          }
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122 Safari/537.36',
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.9',
+            'Referer': base + '/',
+            'Origin': base,
+            'Connection': 'keep-alive'
+          },
+          validateStatus: () => true
         });
 
-        if (!res.ok) continue;
+        if (res.status === 403) {
+          logger.warn({ base }, 'MissAV blocked (403)');
+          continue;
+        }
 
-        const html = await res.text();
+        const html = res.data;
 
         if (html && html.length > 1000) {
           this.currentBase = base;
@@ -81,7 +98,7 @@ class MissavProvider extends Provider {
   }
 
   /* =========================
-     URL HANDLING
+     URL HANDLING (FIXED)
   ========================= */
   async fetch(url) {
     try {
@@ -96,11 +113,11 @@ class MissavProvider extends Provider {
   /* ========================= */
 
   getInitialUrl() {
-    return this.currentBase + '/dm428/en/new?sort=published_at';
+    return '/dm428/en/new?sort=published_at';
   }
 
   handleSearch({ extra: { search: keyword } }) {
-    return this.currentBase + `/search/${keyword}/`;
+    return `/search/${keyword}/`;
   }
 
   /* =========================
@@ -141,11 +158,7 @@ class MissavProvider extends Provider {
       logger.warn({ slug }, 'Category resolution failed');
     }
 
-    if (STATIC_FALLBACK[slug]) {
-      return STATIC_FALLBACK[slug];
-    }
-
-    return '/dm428/en/new?sort=published_at';
+    return STATIC_FALLBACK[slug] || '/dm428/en/new?sort=published_at';
   }
 
   async handleGenre({ extra: { genre } }) {
@@ -153,9 +166,7 @@ class MissavProvider extends Provider {
 
     if (!slug) return this.getInitialUrl();
 
-    const path = await this.resolveCategoryPath(slug);
-
-    return this.currentBase + path;
+    return await this.resolveCategoryPath(slug);
   }
 
   handlePagination(url, { extra: { skip } }) {
@@ -164,7 +175,7 @@ class MissavProvider extends Provider {
   }
 
   /* =========================
-     🔥 CUSTOM CATALOG (NO AXIOS)
+     🔥 CUSTOM CATALOG
   ========================= */
   async handleCatalog(args) {
     try {
@@ -227,7 +238,7 @@ class MissavProvider extends Provider {
   }
 
   /* =========================
-     🔥 CUSTOM METADATA (NO AXIOS)
+     🔥 METADATA
   ========================= */
   async getMetadata({ id }) {
     try {
