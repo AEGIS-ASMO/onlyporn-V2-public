@@ -58,36 +58,54 @@ class MissavProvider extends Provider {
   }
 
   /* =========================
-     🔥 AXIOS FETCH WITH FALLBACK
+     🔥 COOKIE WARMUP (CRITICAL)
+  ========================= */
+  async warmup(base) {
+    try {
+      await client.get(base, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0',
+          'Accept': 'text/html',
+        }
+      });
+    } catch {}
+  }
+
+  /* =========================
+     🔥 AXIOS FETCH WITH FALLBACK (IMPROVED)
   ========================= */
   async fetchWithFallback(path = '') {
     for (const base of MIRRORS) {
       try {
+        // 🔥 STEP 1: warmup cookies
+        await this.warmup(base);
+
         const url = path.startsWith('http') ? path : base + path;
 
         const res = await client.get(url, {
           headers: {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122 Safari/537.36',
-            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+            'Accept': 'text/html,application/xhtml+xml',
             'Accept-Language': 'en-US,en;q=0.9',
             'Referer': base + '/',
             'Origin': base,
-            'Connection': 'keep-alive'
           },
           validateStatus: () => true
         });
 
-        if (res.status === 403) {
-          logger.warn({ base }, 'MissAV blocked (403)');
-          continue;
-        }
-
         const html = res.data;
 
-        if (html && html.length > 1000) {
+        // 🔥 STRONG VALIDATION (prevents fake HTML / bot pages)
+        if (
+          html &&
+          html.length > 2000 &&
+          html.includes('thumbnail')
+        ) {
           this.currentBase = base;
           return html;
         }
+
+        logger.warn({ base }, 'MissAV returned invalid HTML');
 
       } catch (err) {
         logger.warn({ base }, 'MissAV mirror failed');
@@ -98,7 +116,7 @@ class MissavProvider extends Provider {
   }
 
   /* =========================
-     URL HANDLING (FIXED)
+     URL HANDLING
   ========================= */
   async fetch(url) {
     try {
@@ -175,7 +193,7 @@ class MissavProvider extends Provider {
   }
 
   /* =========================
-     🔥 CUSTOM CATALOG
+     🔥 CUSTOM CATALOG (WITH DEBUG)
   ========================= */
   async handleCatalog(args) {
     try {
@@ -196,7 +214,12 @@ class MissavProvider extends Provider {
       logger.info({ url }, 'MissAV fetching catalog');
 
       const html = await this.fetch(url);
+
+      logger.info({ length: html?.length }, 'HTML length');
+
       const metas = this.getCatalogMetas(html);
+
+      logger.info({ count: metas.length }, 'Parsed metas');
 
       return { metas };
 
@@ -237,9 +260,8 @@ class MissavProvider extends Provider {
     return metas;
   }
 
-  /* =========================
-     🔥 METADATA
-  ========================= */
+  /* ========================= */
+
   async getMetadata({ id }) {
     try {
       const html = await this.fetch(id);
@@ -251,9 +273,8 @@ class MissavProvider extends Provider {
     }
   }
 
-  /* =========================
-     VIDEO PARSER
-  ========================= */
+  /* ========================= */
+
   parseVideoPage({ id, html }) {
     const $ = load(html);
 
