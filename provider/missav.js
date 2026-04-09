@@ -60,7 +60,10 @@ isBlocked(html) {
     html.includes('cf-browser-verification') ||
     html.includes('Cloudflare') ||
     html.includes('<title>Access denied') ||
-    html.includes('captcha')
+    html.includes('captcha') ||
+    html.includes('cf-chl') ||
+html.includes('__cf_bm') ||
+html.includes('challenge-platform')
   );
 }
 
@@ -69,10 +72,12 @@ isBlocked(html) {
 ========================= */
 randomUA() {
   const agents = [
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122 Safari/537.36',
-    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
-    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/121 Safari/537.36',
-    'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 Version/16 Mobile Safari/604.1'
+    // 🔥 mobile first (less protected)
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 Version/16 Mobile Safari/604.1',
+    'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36',
+
+    // fallback desktop
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122 Safari/537.36'
   ];
 
   return agents[Math.floor(Math.random() * agents.length)];
@@ -101,6 +106,37 @@ randomUA() {
     });
   } catch {}
 }
+/* =========================
+   🔥 JSON FETCH (API)
+========================= */
+async fetchJSON(path) {
+  for (const base of MIRRORS) {
+    try {
+      const res = await client.get(base + path, {
+        headers: {
+  'User-Agent': this.randomUA(),
+  'Accept': 'application/json, text/plain, */*',
+  'Referer': base + '/',
+  'Origin': base,
+  'X-Requested-With': 'XMLHttpRequest'
+},
+        validateStatus: () => true
+      });
+
+      if (res.status === 200 && res.data) {
+        this.currentBase = base;
+        return res.data;
+      }
+
+      logger.warn({ base }, 'MissAV API failed');
+
+    } catch (err) {
+      logger.warn({ base }, 'MissAV API error');
+    }
+  }
+
+  throw new Error('All API mirrors failed');
+}
 
   /* =========================
      🔥 AXIOS FETCH WITH FALLBACK (IMPROVED)
@@ -111,6 +147,7 @@ randomUA() {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         await this.warmup(base);
+        await new Promise(r => setTimeout(r, 800 + Math.random() * 500));
 
         const url = path.startsWith('http') ? path : base + path;
 
@@ -135,19 +172,19 @@ randomUA() {
           continue;
         }
 
-        // ✅ VALID HTML CHECK
-        if (
-          html &&
-          html.length > 2000 &&
-          (
-            html.includes('thumbnail') ||
-            html.includes('video') ||
-            html.includes('playlist')
-          )
-        ) {
-          this.currentBase = base;
-          return html;
-        }
+        // ✅ SIMPLE + RELIABLE VALIDATION
+if (
+  html &&
+  html.length > 3000 &&
+  (
+    html.includes('<a href="/en/') ||
+    html.includes('playlist.m3u8') ||
+    html.includes('og:title')
+  )
+) {
+  this.currentBase = base;
+  return html;
+}
 
         logger.warn({ base }, 'MissAV invalid structure');
 
@@ -176,8 +213,8 @@ randomUA() {
   /* ========================= */
 
   getInitialUrl() {
-    return '/dm428/en/new?sort=published_at';
-  }
+  return '/dm223/en';
+}
 
   handleSearch({ extra: { search: keyword } }) {
     return `/search/${keyword}/`;
@@ -240,79 +277,58 @@ randomUA() {
   /* =========================
      🔥 CUSTOM CATALOG (WITH DEBUG)
   ========================= */
-  async handleCatalog(args) {
-    try {
-      let url;
+  /* =========================
+   🔥 FINAL CATALOG (API BASED)
+========================= */
+async handleCatalog(args) {
+  try {
+    let path = '/api/videos';
 
-      if (args.extra?.search) {
-        url = this.handleSearch(args);
-      } else if (args.extra?.genre) {
-        url = await this.handleGenre(args);
-      } else {
-        url = this.getInitialUrl();
-      }
-
-      if (args.extra?.skip) {
-        url += this.handlePagination(url, args);
-      }
-
-      logger.info({ url }, 'MissAV fetching catalog');
-
-      const html = await this.fetch(url);
-
-if (this.isBlocked(html)) {
-  logger.error('MissAV blocked HTML in catalog');
-  return { metas: [] };
-}
-
-logger.info({ length: html?.length }, 'HTML length');
-
-const metas = this.getCatalogMetas(html);
-
-if (!metas.length) {
-  logger.warn('MissAV parsed 0 metas (structure changed?)');
-}
-
-      logger.info({ count: metas.length }, 'Parsed metas');
-
-      return { metas };
-
-    } catch (err) {
-      logger.error(err, 'MissAV catalog failed');
-      return { metas: [] };
+    // 🔍 search
+    if (args.extra?.search) {
+      path = `/api/search/videos?keyword=${encodeURIComponent(args.extra.search)}`;
     }
+
+    // 🎭 genre
+    else if (args.extra?.genre) {
+      const slug = CATEGORY_SLUGS[args.extra.genre];
+      if (slug) {
+        path = `/api/videos?filters=${slug}`;
+      }
+    }
+
+    // 📄 pagination
+    if (args.extra?.skip) {
+      path += (path.includes('?') ? '&' : '?') + `page=${this.page(args.extra.skip)}`;
+    }
+
+    logger.info({ path }, 'MissAV API catalog');
+
+    const data = await this.fetchJSON(path);
+
+    if (!data?.videos?.length) {
+      throw new Error('Empty API response');
+    }
+
+    const metas = data.videos.map(v =>
+      new meta.MetaPreview(
+        v.url || `/en/${v.slug || v.video_id}`,
+        'movie',
+        v.title,
+        v.preview || v.cover
+      )
+    );
+
+    logger.info({ count: metas.length }, 'Parsed metas (API)');
+
+    return { metas };
+
+  } catch (err) {
+    logger.error(err, 'MissAV catalog failed');
+    return { metas: [] };
   }
+}
 
-  /* ========================= */
-
-  getCatalogMetas(html) {
-    const $ = load(html);
-    const metas = [];
-
-    $('div.thumbnail.group')
-      .filter((_, e) => $(e).children('div').first().children().length !== 0)
-      .each((_, element) => {
-
-        const $children = $(element).children();
-        const $first = $children.first();
-        const $last = $children.last();
-
-        const poster = $first.find('img').attr('data-src') || $first.find('img').attr('src');
-        const title = $last.text().trim();
-        const videoPageUrl = $last.find('a').attr('href');
-
-        if (videoPageUrl) {
-          metas.push(new meta.MetaPreview(
-            videoPageUrl,
-            'movie',
-            title,
-            poster
-          ));
-        }
-      });
-
-    return metas;
-  }
 
   /* ========================= */
 
@@ -368,8 +384,16 @@ if (this.isBlocked(html)) {
       const m3u8Match = html.match(/https?:\/\/[^'"]+\.m3u8/);
       if (m3u8Match) {
         videoPageUrl = m3u8Match[0];
-      }
-    }
+ }
+}
+
+// 🔥 EXTRA FALLBACK (NEW)
+if (!videoPageUrl) {
+  const match = html.match(/player\.src\(["']([^"']+\.m3u8)["']\)/);
+  if (match) {
+    videoPageUrl = match[1];
+  }
+}
 
     const metaResponse = new meta.MetaResponse(
       id,
