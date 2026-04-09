@@ -24,7 +24,7 @@ const CATEGORY_SLUGS = {
 };
 
 /* =========================
-   STATIC FALLBACK (FAST FAILSAFE)
+   STATIC FALLBACK
 ========================= */
 const STATIC_FALLBACK = {
   'uncensored-leak': '/dm628/en/uncensored-leak',
@@ -37,7 +37,7 @@ const STATIC_FALLBACK = {
    CACHE
 ========================= */
 const categoryCache = new Map();
-const CATEGORY_TTL = 1000 * 60 * 30; // 30 min
+const CATEGORY_TTL = 1000 * 60 * 30;
 
 /* ========================= */
 
@@ -53,7 +53,7 @@ class MissavProvider extends Provider {
   }
 
   /* =========================
-     FETCH WITH MIRROR FALLBACK
+     🔥 FETCH WITH FALLBACK
   ========================= */
   async fetchWithFallback(path = '') {
     for (const base of MIRRORS) {
@@ -84,33 +84,40 @@ class MissavProvider extends Provider {
     throw new Error('All MissAV mirrors failed');
   }
 
+  /* =========================
+     🔥 CRITICAL FIX (URL HANDLING)
+  ========================= */
   async fetch(url) {
-    return this.fetchWithFallback(url);
+    try {
+      const parsed = new URL(url);
+      const path = parsed.pathname + (parsed.search || '');
+      return this.fetchWithFallback(path);
+    } catch {
+      return this.fetchWithFallback(url);
+    }
   }
 
   /* ========================= */
 
   getInitialUrl() {
-    return '/dm428/en/new?sort=published_at';
+    return this.currentBase + '/dm428/en/new?sort=published_at';
   }
 
   handleSearch({ extra: { search: keyword } }) {
-    return `/search/${keyword}/`;
+    return this.currentBase + `/search/${keyword}/`;
   }
 
   /* =========================
-     🔥 OPTIMIZED CATEGORY RESOLVER
+     CATEGORY RESOLVER
   ========================= */
   async resolveCategoryPath(slug) {
 
-    // ✅ 1. CACHE CHECK
     const cached = categoryCache.get(slug);
     if (cached && (Date.now() - cached.time < CATEGORY_TTL)) {
       return cached.path;
     }
 
     try {
-      // ✅ 2. FETCH HOMEPAGE ONCE
       const html = await this.fetchWithFallback('/');
       const $ = load(html);
 
@@ -138,13 +145,11 @@ class MissavProvider extends Provider {
       logger.warn({ slug }, 'Category resolution failed');
     }
 
-    // ✅ 3. STATIC FALLBACK
     if (STATIC_FALLBACK[slug]) {
       return STATIC_FALLBACK[slug];
     }
 
-    // ✅ 4. FINAL FALLBACK
-    return this.getInitialUrl();
+    return '/dm428/en/new?sort=published_at';
   }
 
   async handleGenre({ extra: { genre } }) {
@@ -152,7 +157,9 @@ class MissavProvider extends Provider {
 
     if (!slug) return this.getInitialUrl();
 
-    return await this.resolveCategoryPath(slug);
+    const path = await this.resolveCategoryPath(slug);
+
+    return this.currentBase + path;
   }
 
   handlePagination(url, { extra: { skip } }) {
@@ -200,7 +207,7 @@ class MissavProvider extends Provider {
   }
 
   /* =========================
-     🔥 VIDEO PARSER (STRONG)
+     VIDEO PARSER
   ========================= */
   parseVideoPage({ id, html }) {
     const $ = load(html);
@@ -213,7 +220,6 @@ class MissavProvider extends Provider {
 
     let videoPageUrl = null;
 
-    // ✅ Robust extraction
     const match = html.match(/urls:\s*\[(.*?)\]/s);
 
     if (match && match[1]) {
@@ -233,7 +239,6 @@ class MissavProvider extends Provider {
       }
     }
 
-    // ✅ fallback
     if (!videoPageUrl) {
       const m3u8Match = html.match(/https?:\/\/[^'"]+\.m3u8/);
       if (m3u8Match) {
