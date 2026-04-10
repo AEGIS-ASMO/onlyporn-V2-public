@@ -281,9 +281,9 @@ if (
    🔥 FINAL CATALOG (API BASED)
 ========================= */
 async handleCatalog(args) {
-  try {
-    let path = '/api/videos';
+  let path = '/api/videos';
 
+  try {
     // 🔍 search
     if (args.extra?.search) {
       path = `/api/search/videos?keyword=${encodeURIComponent(args.extra.search)}`;
@@ -306,26 +306,57 @@ async handleCatalog(args) {
 
     const data = await this.fetchJSON(path);
 
-    if (!data?.videos?.length) {
-      throw new Error('Empty API response');
+    if (data?.videos?.length) {
+      const metas = data.videos.map(v =>
+        new meta.MetaPreview(
+          v.url || `/en/${v.slug || v.video_id}`,
+          'movie',
+          v.title,
+          v.preview || v.cover
+        )
+      );
+
+      logger.info({ count: metas.length }, 'Parsed metas (API)');
+      return { metas };
     }
 
-    const metas = data.videos.map(v =>
-      new meta.MetaPreview(
-        v.url || `/en/${v.slug || v.video_id}`,
-        'movie',
-        v.title,
-        v.preview || v.cover
-      )
-    );
-
-    logger.info({ count: metas.length }, 'Parsed metas (API)');
-
-    return { metas };
+    throw new Error('API empty');
 
   } catch (err) {
-    logger.error(err, 'MissAV catalog failed');
-    return { metas: [] };
+    logger.warn('API failed → falling back to HTML');
+
+    // 🔥 FALLBACK TO HTML
+    try {
+      let url;
+
+      if (args.extra?.search) {
+        url = this.handleSearch(args);
+      } else if (args.extra?.genre) {
+        url = await this.handleGenre(args);
+      } else {
+        url = this.getInitialUrl();
+      }
+
+      if (args.extra?.skip) {
+        url += this.handlePagination(url, args);
+      }
+
+      const html = await this.fetch(url);
+
+      if (this.isBlocked(html)) {
+        throw new Error('Blocked HTML');
+      }
+
+      const metas = this.getCatalogMetas(html);
+
+      logger.info({ count: metas.length }, 'Parsed metas (HTML fallback)');
+
+      return { metas };
+
+    } catch (htmlErr) {
+      logger.error(htmlErr, 'MissAV fallback failed');
+      return { metas: [] };
+    }
   }
 }
 
