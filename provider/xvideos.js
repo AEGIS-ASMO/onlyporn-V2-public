@@ -87,16 +87,30 @@ class XvideosProvider extends Provider {
   img.attr('data-thumb') ||
   img.attr('data-src') ||
   img.attr('data-original') ||
-  img.attr('src');
+  img.attr('src') ||
+  $div.attr('data-thumb') ||           // 🔥 NEW fallback
+  $div.attr('data-thumb_url');         // 🔥 NEW fallback
 
 /* =========================
-   🔥 UPGRADE THUMB QUALITY
+   🔥 SAFE THUMB FIX
 ========================= */
 if (thumb) {
-  // Only upgrade if it's clearly a thumbnail version
-  if (/_t\.(jpg|jpeg|png|webp|avif)$/i.test(thumb)) {
+  // Fix protocol-relative URLs (//img...)
+  if (thumb.startsWith('//')) {
+    thumb = 'https:' + thumb;
+  }
+
+  // Only upgrade if clearly thumbnail
+  if (thumb.includes('_t.')) {
     thumb = thumb.replace('_t.', '_p.');
   }
+}
+
+/* =========================
+   🔥 FINAL FALLBACK (CRITICAL)
+========================= */
+if (!thumb) {
+  thumb = 'https://via.placeholder.com/320x180?text=No+Preview';
 }
 
       if (href) {
