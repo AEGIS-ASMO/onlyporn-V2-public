@@ -7,6 +7,7 @@ const Provider = require('./provider');
    🔥 ADDED CACHE
 ========================= */
 const htmlCache = new Map();
+const inFlight = new Map(); // ✅ FIX (missing before)
 const HTML_TTL = 1000 * 60 * 5; // 5 min
 
 class XvideosProvider extends Provider {
@@ -21,31 +22,30 @@ class XvideosProvider extends Provider {
 
   async fetchHtml(url) {
 
-  const cached = htmlCache.get(url);
-  if (cached && (Date.now() - cached.time < HTML_TTL)) {
-    return cached.data;
+    const cached = htmlCache.get(url);
+    if (cached && (Date.now() - cached.time < HTML_TTL)) {
+      return cached.data;
+    }
+
+    if (inFlight.has(url)) {
+      return inFlight.get(url);
+    }
+
+    const promise = (async () => {
+      console.info('fetching url', url);
+
+      const html = await super.fetchHtml(url);
+
+      htmlCache.set(url, { data: html, time: Date.now() });
+      inFlight.delete(url);
+
+      return html;
+    })();
+
+    inFlight.set(url, promise);
+
+    return promise;
   }
-
-  // 🚀 DEDUPE SAME REQUESTS
-  if (inFlight.has(url)) {
-    return inFlight.get(url);
-  }
-
-  const promise = (async () => {
-    console.info('fetching url', url);
-
-    const html = await super.fetchHtml(url);
-
-    htmlCache.set(url, { data: html, time: Date.now() });
-    inFlight.delete(url);
-
-    return html;
-  })();
-
-  inFlight.set(url, promise);
-
-  return promise;
-}
 
   getInitialUrl() {
     return this.baseUrl;
@@ -61,14 +61,14 @@ class XvideosProvider extends Provider {
 
   handlePagination(url, { extra: { skip, search } }) {
 
-  const prefix = url.includes('?') ? '&' : '?';
+    const prefix = url.includes('?') ? '&' : '?';
 
-  if (search) {
-    return `${url}${prefix}p=${Math.floor(skip / 25)}`;
+    if (search) {
+      return `${url}${prefix}p=${Math.floor(skip / 25)}`;
+    }
+
+    return `${url}${prefix}p=${this.page(skip)}`;
   }
-
-  return `${url}${prefix}p=${this.page(skip)}`;
-}
 
   getCatalogMetas(html) {
     const metadatas = [];
@@ -77,9 +77,6 @@ class XvideosProvider extends Provider {
     $('div.thumb-block').each((index, element) => {
       const $div = $(element);
 
-      /* =========================
-         🔥 OPTIMIZED EXTRACTION
-      ========================= */
       const link = $div.find('a').first();
       const img = $div.find('img').first();
 
@@ -104,9 +101,6 @@ class XvideosProvider extends Provider {
     return metadatas;
   }
 
-  /* =========================
-     🔥 AVOID DOUBLE FETCH
-  ========================= */
   async getMetadata(args) {
     const html = await this.fetchHtml(args.id);
     return this.parseVideoPage({ id: args.id, html }).metaResponse;
@@ -134,9 +128,6 @@ class XvideosProvider extends Provider {
     const regexVideoLow = /html5player\.setVideoUrlLow\(['"]([^'"]+)['"]\)/;
     const regexThumbnail = /html5player\.setThumbUrl169\(['"]([^'"]+)['"]\)/;
 
-    /* =========================
-       🔥 OPTIMIZED REGEX
-    ========================= */
     const extract = (regex) => {
       const m = regex.exec(html);
       return m ? m[1].replace(/\\\//g, '/') : '';
@@ -182,47 +173,67 @@ class XvideosProvider extends Provider {
 
   async processStreams({ id }) {
 
-  const html = await this.fetchHtml(id);
+    const html = await this.fetchHtml(id);
 
-  const metaData = this.parseVideoPage({ id, html });
+    const metaData = this.parseVideoPage({ id, html });
 
-  logger.debug({ videoPageUrl: metaData.videoPageUrl }, 'XVideos stream source');
+    logger.debug({ videoPageUrl: metaData.videoPageUrl }, 'XVideos stream source');
 
-  let streamsResponse = await super.getStreams(metaData);
+    let streamsResponse = await super.getStreams(metaData);
 
-  if (streamsResponse?.streams?.length) {
-    return streamsResponse;
-  }
+    /* =========================
+       🔥 FIX LOW QUALITY ISSUE
+    ========================= */
+    if (streamsResponse?.streams?.length) {
 
-  const $ = load(html);
-  let streams = [];
+      // Convert relative → absolute URLs
+      streamsResponse.streams = streamsResponse.streams.map(s => ({
+        ...s,
+        url: this.transformStream(metaData.videoPageUrl, s).url,
 
-  try {
-    const json = JSON.parse(
-      $('script[type="application/ld+json"]').first().text()
-    );
+        // Help Stremio choose better
+        quality: s.resolution,
+        name: `XVideos ${s.resolution}`
+      }));
 
-    if (json && json.contentUrl) {
-      streams.push({
-        type: 'movie',
-        url: json.contentUrl,
-        name: 'Onlyporn'
+      // Sort highest quality first
+      streamsResponse.streams.sort((a, b) => {
+        const getNum = (r) => parseInt(r?.quality) || 0;
+        return getNum(b) - getNum(a);
       });
+
+      return streamsResponse;
     }
 
-  } catch (e) {
-    logger.warn('ld+json parse failed');
-  }
+    const $ = load(html);
+    let streams = [];
 
-  return { streams };
-}
+    try {
+      const json = JSON.parse(
+        $('script[type="application/ld+json"]').first().text()
+      );
+
+      if (json && json.contentUrl) {
+        streams.push({
+          type: 'movie',
+          url: json.contentUrl,
+          name: 'Onlyporn'
+        });
+      }
+
+    } catch (e) {
+      logger.warn('ld+json parse failed');
+    }
+
+    return { streams };
+  }
 
   transformStream(url, stream) {
     return {
       ...stream,
       url: url.includes('hls.m3u8')
-        ? url
-        : url.replace('hls.m3u8', '') + stream.url
+        ? url.replace('hls.m3u8', '') + stream.url // ✅ ALWAYS build full URL
+        : url + stream.url
     };
   }
 }
