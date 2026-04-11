@@ -186,24 +186,41 @@ class XvideosProvider extends Provider {
     ========================= */
     if (streamsResponse?.streams?.length) {
 
-      // Convert relative → absolute URLs
-      streamsResponse.streams = streamsResponse.streams.map(s => ({
-        ...s,
-        url: this.transformStream(metaData.videoPageUrl, s).url,
+  streamsResponse.streams = streamsResponse.streams.map(s => {
 
-        // Help Stremio choose better
-        quality: s.resolution,
-        name: `XVideos ${s.resolution}`
-      }));
+    // ✅ SAFE RESOLUTION FALLBACK
+    const resolution =
+      s.resolution ||
+      (s.url?.match(/(\d{3,4})p/)?.[1] + 'p') ||
+      'unknown';
 
-      // Sort highest quality first
-      streamsResponse.streams.sort((a, b) => {
-        const getNum = (r) => parseInt(r?.quality) || 0;
-        return getNum(b) - getNum(a);
-      });
+    // ✅ SAFE URL BUILD (DO NOT BREAK PATH)
+    let finalUrl = s.url;
 
-      return streamsResponse;
+    if (!s.url.startsWith('http')) {
+      const base = metaData.videoPageUrl.substring(
+        0,
+        metaData.videoPageUrl.lastIndexOf('/') + 1
+      );
+      finalUrl = base + s.url;
     }
+
+    return {
+      ...s,
+      url: finalUrl,
+      name: `XVideos ${resolution}`,
+      quality: resolution
+    };
+  });
+
+  // ✅ SORT PROPERLY
+  streamsResponse.streams.sort((a, b) => {
+    const getNum = (r) => parseInt(r) || 0;
+    return getNum(b.quality) - getNum(a.quality);
+  });
+
+  return streamsResponse;
+}
 
     const $ = load(html);
     let streams = [];
