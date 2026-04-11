@@ -93,8 +93,10 @@ class XvideosProvider extends Provider {
    🔥 UPGRADE THUMB QUALITY
 ========================= */
 if (thumb) {
-  // Prefer preview (_p) instead of thumbnail (_t)
-  thumb = thumb.replace('_t.', '_p.');
+  // Only upgrade if it's clearly a thumbnail version
+  if (/_t\.(jpg|jpeg|png|webp|avif)$/i.test(thumb)) {
+    thumb = thumb.replace('_t.', '_p.');
+  }
 }
 
       if (href) {
