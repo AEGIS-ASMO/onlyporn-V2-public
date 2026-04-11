@@ -26,13 +26,25 @@ class XvideosProvider extends Provider {
     return cached.data;
   }
 
-  console.info('fetching url', url);
+  // 🚀 DEDUPE SAME REQUESTS
+  if (inFlight.has(url)) {
+    return inFlight.get(url);
+  }
 
-  const html = await super.fetchHtml(url);
+  const promise = (async () => {
+    console.info('fetching url', url);
 
-  htmlCache.set(url, { data: html, time: Date.now() });
+    const html = await super.fetchHtml(url);
 
-  return html;
+    htmlCache.set(url, { data: html, time: Date.now() });
+    inFlight.delete(url);
+
+    return html;
+  })();
+
+  inFlight.set(url, promise);
+
+  return promise;
 }
 
   getInitialUrl() {
