@@ -82,7 +82,20 @@ class XvideosProvider extends Provider {
 
       const href = link.attr('href');
       const title = link.attr('title');
-      const thumb = img.attr('data-src') || img.attr('data-original') || img.attr('src');
+      let thumb =
+  img.attr('data-thumb_url') ||
+  img.attr('data-thumb') ||
+  img.attr('data-src') ||
+  img.attr('data-original') ||
+  img.attr('src');
+
+/* =========================
+   🔥 UPGRADE THUMB QUALITY
+========================= */
+if (thumb) {
+  // Prefer preview (_p) instead of thumbnail (_t)
+  thumb = thumb.replace('_t.', '_p.');
+}
 
       if (href) {
         const id = new URL(href, this.baseUrl).href;
