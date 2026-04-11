@@ -3,6 +3,12 @@ const logger = require('../logger');
 const { meta } = require('../model');
 const Provider = require('./provider');
 
+/* =========================
+   🔥 ADDED CACHE
+========================= */
+const htmlCache = new Map();
+const HTML_TTL = 1000 * 60 * 5; // 5 min
+
 class XvideosProvider extends Provider {
 
   constructor() {
@@ -14,8 +20,19 @@ class XvideosProvider extends Provider {
   }
 
   async fetchHtml(url) {
+
+  const cached = htmlCache.get(url);
+  if (cached && (Date.now() - cached.time < HTML_TTL)) {
+    return cached.data;
+  }
+
   console.info('fetching url', url);
-  return super.fetchHtml(url);
+
+  const html = await super.fetchHtml(url);
+
+  htmlCache.set(url, { data: html, time: Date.now() });
+
+  return html;
 }
 
   getInitialUrl() {
@@ -47,47 +64,41 @@ class XvideosProvider extends Provider {
 
     $('div.thumb-block').each((index, element) => {
       const $div = $(element);
-      const $children = $div.children('div');
 
-      let parsedMeta = {};
+      /* =========================
+         🔥 OPTIMIZED EXTRACTION
+      ========================= */
+      const link = $div.find('a').first();
+      const img = $div.find('img').first();
 
-      if ($children.hasClass('thumb-inside')) {
-        const attributes = {};
-        $children.first().find('*').each((i, el) => {
-          const attrs = el.attribs;
-          for (const attr in attrs) {
-            attributes[attr] = attrs[attr];
-          }
-        });
+      const href = link.attr('href');
+      const title = link.attr('title');
+      const thumb = img.attr('data-src') || img.attr('data-original') || img.attr('src');
 
-        parsedMeta = { ...attributes };
+      if (href) {
+        const id = new URL(href, this.baseUrl).href;
+
+        metadatas.push(
+          new meta.MetaPreview(
+            id.replace('/THUMBNUM', ''),
+            Provider.TYPE,
+            title,
+            thumb
+          )
+        );
       }
-
-      if ($children.hasClass('thumb-under')) {
-        const title = $children.last().find('p > a').attr('title');
-        parsedMeta = { ...parsedMeta, title };
-      }
-
-      if (parsedMeta['href']) {
-  const id = new URL(parsedMeta['href'], this.baseUrl).href;
-
-  metadatas.push(
-    new meta.MetaPreview(
-      id.replace('/THUMBNUM', ''),
-      Provider.TYPE,
-      parsedMeta['title'],
-      parsedMeta['data-src'] || parsedMeta['data-original'] || parsedMeta['src']
-    )
-  );
-}
     });
 
     return metadatas;
   }
 
+  /* =========================
+     🔥 AVOID DOUBLE FETCH
+  ========================= */
   async getMetadata(args) {
-  return super.getMetadata(args);
-}
+    const html = await this.fetchHtml(args.id);
+    return this.parseVideoPage({ id: args.id, html }).metaResponse;
+  }
 
   parseVideoPage({ id, html }) {
 
@@ -111,32 +122,20 @@ class XvideosProvider extends Provider {
     const regexVideoLow = /html5player\.setVideoUrlLow\(['"]([^'"]+)['"]\)/;
     const regexThumbnail = /html5player\.setThumbUrl169\(['"]([^'"]+)['"]\)/;
 
-    let videoPageUrl = '';
-    let background = '';
+    /* =========================
+       🔥 OPTIMIZED REGEX
+    ========================= */
+    const extract = (regex) => {
+      const m = regex.exec(html);
+      return m ? m[1].replace(/\\\//g, '/') : '';
+    };
 
-    let match = html.match(regexVideoHLS);
-    if (match && match[1]) {
-  videoPageUrl = match[1].replace(/\\\//g, '/');
-}
+    let videoPageUrl =
+      extract(regexVideoHLS) ||
+      extract(regexVideoHigh) ||
+      extract(regexVideoLow);
 
-    if (!videoPageUrl) {
-      match = html.match(regexVideoHigh);
-      if (match && match[1]) {
-  videoPageUrl = match[1].replace(/\\\//g, '/');
-}
-    }
-
-    if (!videoPageUrl) {
-      match = html.match(regexVideoLow);
-      if (match && match[1]) {
-  videoPageUrl = match[1].replace(/\\\//g, '/');
-}
-    }
-
-    match = html.match(regexThumbnail);
-    if (match && match[1]) {
-      background = match[1].replace(/\\\//g, '/');
-    }
+    let background = extract(regexThumbnail);
 
     const metaMap = {};
     $('meta').each((i, e) => {
@@ -161,7 +160,7 @@ class XvideosProvider extends Provider {
       }
     );
 
-logger.debug({ videoPageUrl }, 'XVideos extracted video URL');
+    logger.debug({ videoPageUrl }, 'XVideos extracted video URL');
 
     return {
       metaResponse,
