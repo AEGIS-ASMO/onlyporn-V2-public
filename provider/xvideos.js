@@ -78,7 +78,7 @@ if (htmlCache.size > 100) {
     return `${url}${prefix}p=${this.page(skip)}`;
   }
 
-  async getCatalogMetas(html) {
+   getCatalogMetas(html) {
     const metadatas = [];
     const $ = load(html);
 
@@ -151,29 +151,7 @@ if (!safeThumb) {
   );
 });
 
-// 🔥 LAZY THUMB FIX (only for missing ones)
-const missing = metadatas.filter(m => !m.poster).slice(0, 5); // limit = 5 (important)
 
-await Promise.all(
-  missing.map(async (m) => {
-    try {
-      const html = await this.fetchHtml(m.id);
-
-      const match = html.match(
-        /html5player\.setThumbUrl169\(['"]([^'"]+)['"]\)/
-      );
-
-      if (match) {
-        m.poster = match[1].replace(/\\\//g, '/');
-      } else {
-        m.poster = 'https://via.placeholder.com/320x180?text=No+Preview';
-      }
-
-    } catch (e) {
-      m.poster = 'https://via.placeholder.com/320x180?text=No+Preview';
-    }
-  })
-);
 
     return metadatas;
   }
