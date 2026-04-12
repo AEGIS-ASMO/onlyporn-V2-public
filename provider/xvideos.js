@@ -285,30 +285,26 @@ safeThumb = safeThumb
 
 
 /* =========================
-   🔥 FINAL POSTER FIX (CLEAN + CORRECT)
+   🔥 FINAL POSTER FIX (CORRECT)
 ========================= */
 if (poster) {
 
-  // ✅ force protocol
   if (poster.startsWith('//')) {
     poster = 'https:' + poster;
   }
 
-  // ✅ normalize CDN
   poster = poster
     .replace('thumbs-gcore', 'thumb-cdn77')
     .replace(/thumb-cdn\d+/g, 'thumb-cdn77');
 
-  // ✅ convert AVIF → JPG only
-  poster = poster.replace(/\.avif/g, '.jpg');
-
-  // 🔥 FIX: upgrade thumbnail → preview (NOT the opposite)
-  if (poster.includes('_t.')) {
-    poster = poster.replace(/xv_\d+_t\.\w+/, 'xv_15_p.jpg');
-  }
+  // 🔥 FORCE SAFE STATIC IMAGE ONLY
+  poster = poster
+    .replace(/\.avif/g, '.jpg')
+    .replace(/xv_\d+_p\.\w+/, 'xv_15_t.jpg')
+    .replace(/xv_\d+\.\w+/, 'xv_15_t.jpg');
 }
 
-// 🔥 FINAL FALLBACK (safe)
+// fallback
 if (!poster) {
   poster = background || 'https://thumb-cdn77.xvideos-cdn.com/default.jpg';
 }
