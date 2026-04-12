@@ -92,13 +92,12 @@ $('div.thumb-block').each((index, element) => {
 
   const href = link.attr('href');
 
-if (
-  !href ||
-  !href.startsWith('/video') ||
-  !/^\/video\d+/.test(href)
-) return;
+if (!href || !href.startsWith('/video')) return;
 
-let id = this.baseUrl + href.split('?')[0];
+// optional cleaner filter
+if (href.includes('.')) return;
+
+let id = new URL(href, this.baseUrl).href.split('?')[0];
   const title = link.attr('title') || 'XVideos Video';
 
   const thumb =
@@ -107,8 +106,6 @@ let id = this.baseUrl + href.split('?')[0];
     img.attr('data-src') ||
     img.attr('data-original') ||
     img.attr('src');
-
-  let id = new URL(href, this.baseUrl).href;
 
   // 🔥 STRONG NORMALIZATION
   id = id
