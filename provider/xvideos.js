@@ -176,6 +176,31 @@ safeThumb = safeThumb
 
   const $ = load(html);
 
+if (
+  !html ||
+  html.includes('Not found') ||
+  html.includes('<title>Not found') ||
+  /404/i.test(html)
+) {
+  logger.warn('Invalid video page (404)');
+
+  return {
+    metaResponse: new meta.MetaResponse(
+      id,
+      Provider.TYPE,
+      'Unavailable Video',
+      {
+        links: [],
+        description: '',
+        background: null,
+        poster: 'https://thumb-cdn77.xvideos-cdn.com/default.jpg',
+        genres: []
+      }
+    ),
+    videoPageUrl: null
+  };
+}
+
   /* =========================
      TAGS / LINKS
   ========================= */
@@ -285,76 +310,56 @@ safeThumb = safeThumb
 
 
 /* =========================
-   🔥 POSTER SELECTION (SMART + SAFE)
+   POSTER (CLEAN + STABLE)
 ========================= */
 
-let posterCandidates = [];
+let poster = null;
 
-/* =========================
-   1️⃣ OG + HTML sources
-========================= */
-if (background) posterCandidates.push(background);
-if (metaMap['og:image']) posterCandidates.push(metaMap['og:image']);
+/* 1️⃣ BEST SOURCE (thumb attribute from listing page / video page) */
+if (background) {
+  poster = background;
+}
 
-/* =========================
-   2️⃣ HTML embedded video thumbs
-========================= */
-const extractAll = (regex) => {
-  const m = html.match(regex);
-  return m ? m[1] || m[0] : null;
-};
+/* 2️⃣ og:image fallback */
+if (!poster && metaMap['og:image']) {
+  poster = metaMap['og:image'];
+}
 
-const thumb169 = extractAll(regexThumb169);
-const thumbDefault = extractAll(regexThumb);
+/* 3️⃣ embedded player thumb */
+if (!poster) {
+  const m =
+    html.match(/html5player\.setThumbUrl169\(['"]([^'"]+)['"]\)/) ||
+    html.match(/html5player\.setThumbUrl\(['"]([^'"]+)['"]\)/);
 
-if (thumb169) posterCandidates.push(thumb169);
-if (thumbDefault) posterCandidates.push(thumbDefault);
+  if (m) poster = m[1];
+}
 
-/* =========================
-   3️⃣ CDN fallbacks (SAFE BOTH t + p)
-========================= */
-const allCdnMatches = [
-  ...(html.match(/https:\/\/thumb-cdn\d+\.xvideos-cdn\.com\/[^'"]+xv_\d+_t\.jpg/g) || []),
-  ...(html.match(/https:\/\/thumb-cdn\d+\.xvideos-cdn\.com\/[^'"]+xv_\d+_p\.jpg/g) || []),
-  ...(html.match(/https:\/\/thumb-cdn\d+\.xvideos-cdn\.com\/[^'"]+xv_\d+_p\.avif/g) || [])
-];
+/* 4️⃣ CDN fallback ONLY (thumbnail version, NOT preview) */
+if (!poster) {
+  const m = html.match(
+    /https:\/\/thumb-cdn\d+\.xvideos-cdn\.com\/[^'"]+xv_\d+_t\.jpg/
+  );
 
-posterCandidates.push(...allCdnMatches);
+  if (m) poster = m[0];
+}
 
-/* =========================
-   4️⃣ CLEAN + NORMALIZE (NO LOSS)
-========================= */
-posterCandidates = posterCandidates
-  .filter(Boolean)
-  .map(url => {
-    if (url.startsWith('//')) url = 'https:' + url;
+/* 5️⃣ cleanup */
+if (poster && poster.startsWith('//')) {
+  poster = 'https:' + poster;
+}
 
-    return url
-      .replace('thumbs-gcore', 'thumb-cdn77')
-      .replace(/thumb-cdn\d+/g, 'thumb-cdn77');
-  });
+if (poster) {
+  poster = poster
+    .replace('thumbs-gcore', 'thumb-cdn77')
+    .replace(/thumb-cdn\d+/g, 'thumb-cdn77')
+    .replace(/\.avif/g, '.jpg');
+}
 
-/* =========================
-   5️⃣ SMART PRIORITY (FIXED)
-   NEVER force removal of _p or _t
-========================= */
-const score = (url) => {
-  if (url.includes('_t.')) return 100;   // BEST stable thumbnail
-  if (url.includes('_169')) return 80;
-  if (url.includes('_p.')) return 60;    // preview ok if needed
-  if (url.includes('og:image')) return 50;
-  return 10;
-};
-
-poster = posterCandidates
-  .sort((a, b) => score(b) - score(a))[0];
-
-/* =========================
-   6️⃣ FINAL FALLBACK ONLY
-========================= */
+/* 6️⃣ final fallback */
 if (!poster) {
   poster = 'https://thumb-cdn77.xvideos-cdn.com/default.jpg';
 }
+
 
   /* =========================
      META RESPONSE
