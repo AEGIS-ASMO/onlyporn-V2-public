@@ -119,11 +119,14 @@ if (thumb) {
 
         metadatas.push(
           new meta.MetaPreview(
-            id.replace('/THUMBNUM', ''),
-            Provider.TYPE,
-            title,
-            thumb
-          )
+  id,
+  Provider.TYPE,
+  title,
+  null,        // ❌ don't pass landscape as poster
+  {
+    background: thumb // ✅ correct place
+  }
+)
         );
       }
     });
