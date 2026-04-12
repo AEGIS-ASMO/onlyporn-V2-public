@@ -82,19 +82,44 @@ class XvideosProvider extends Provider {
 
       const href = link.attr('href');
       const title = link.attr('title');
-      const thumb =
+      let thumb =
   img.attr('data-thumb_url') ||
   img.attr('data-thumb') ||
+  $div.attr('data-thumb') ||          // ✅ NEW (very important)
+  $div.attr('data-src') ||            // ✅ NEW
   img.attr('data-src') ||
   img.attr('data-original') ||
   img.attr('src');
+
+// ❌ remove useless placeholders
+if (thumb && thumb.includes('lightbox-blank')) {
+  thumb = null;
+}
+
+// ✅ FINAL FALLBACK: build thumbnail from video ID
+if (!thumb && href) {
+  try {
+    const videoId = href.split('/video')[1]?.split('/')[0];
+
+    if (videoId) {
+      thumb = `https://img-cdn.xvideos-cdn.com/videos/thumbs169/${videoId[0]}/${videoId}/xv_0_169.jpg`;
+    }
+  } catch (e) {}
+}
+
+// ✅ Upgrade quality
+if (thumb) {
+  thumb = thumb
+    .replace(/_t\.jpg/, '_169.jpg')
+    .replace(/_l\.jpg/, '_169.jpg');
+}
 
       if (href) {
         const id = new URL(href, this.baseUrl).href;
 
         metadatas.push(
           new meta.MetaPreview(
-            id.replace('/THUMBNUM', '')
+            id.replace('/THUMBNUM', ''),
             Provider.TYPE,
             title,
             thumb
