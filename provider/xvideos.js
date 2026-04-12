@@ -107,8 +107,22 @@ if (thumb && !thumb.startsWith('http')) {
   thumb = 'https://www.xvideos.com' + thumb;
 }
 
+if (!thumb || thumb.includes('lightbox-blank')) {
+  const data = $div.html();
+
+  const match = data.match(/thumb_url":"(https:[^"]+)"/);
+
+  if (match) {
+    thumb = match[1].replace(/\\\//g, '/');
+  }
+}
+
 if (!thumb) {
   thumb = 'https://via.placeholder.com/320x180?text=No+Preview';
+}
+
+if (!thumb) {
+  logger.warn({ title, href }, 'Missing thumbnail');
 }
 
       if (href) {
