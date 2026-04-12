@@ -250,7 +250,14 @@ if (!safeThumb) {
       poster = match[0];
 
       // optional quality boost
-      poster = poster.replace(/xv_\d+_p\.avif/, 'xv_25_p.avif');
+      // 🔥 FORCE COMPATIBLE FORMAT
+if (poster?.endsWith('.avif')) {
+  const jpgFallback = poster
+    .replace(/xv_\d+_p\.avif/, 'xv_25_t.jpg')
+    .replace('thumbs-gcore', 'thumb-cdn77');
+
+  poster = jpgFallback;
+}
     }
   }
 
