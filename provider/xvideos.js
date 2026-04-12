@@ -31,10 +31,11 @@ class XvideosProvider extends Provider {
     if (inFlight.has(url)) {
       return inFlight.get(url);
     }
+console.info('fetching url', url);
 
     const promise = (async () => {
   try {
-    console.info('fetching url', url);
+    
 
     const html = await super.fetchHtml(url);
 
@@ -124,6 +125,7 @@ let safeThumb =
     ? fixedThumb
     : null;
 
+// 🔥 light fallback from inline html (cheap, keep this)
 if (!safeThumb) {
   const htmlBlock = $div.html();
   const match = htmlBlock.match(/thumb_url":"(https:[^"]+)"/);
@@ -133,12 +135,10 @@ if (!safeThumb) {
   }
 }
 
-if (!safeThumb) {
-  safeThumb = 'https://via.placeholder.com/320x180?text=No+Preview';
-}
+// ❌ NO placeholder here anymore
 
-if (!thumb) {
-  logger.debug({ href }, 'No thumbnail found in catalog');
+if (!safeThumb) {
+  logger.debug({ href }, 'No usable thumbnail');
 }
 
   metadatas.push(
