@@ -7,6 +7,7 @@ const Provider = require('./provider');
    🔥 ADDED CACHE
 ========================= */
 const htmlCache = new Map();
+
 const inFlight = new Map(); // ✅ FIX (missing before)
 const HTML_TTL = 1000 * 60 * 5; // 5 min
 
@@ -32,15 +33,21 @@ class XvideosProvider extends Provider {
     }
 
     const promise = (async () => {
-      console.info('fetching url', url);
+  try {
+    console.info('fetching url', url);
 
-      const html = await super.fetchHtml(url);
+    const html = await super.fetchHtml(url);
 
-      htmlCache.set(url, { data: html, time: Date.now() });
-      inFlight.delete(url);
-
-      return html;
-    })();
+    htmlCache.set(url, { data: html, time: Date.now() });
+if (htmlCache.size > 100) {
+  const firstKey = htmlCache.keys().next().value;
+  htmlCache.delete(firstKey);
+}
+    return html;
+  } finally {
+    inFlight.delete(url);
+  }
+})();
 
     inFlight.set(url, promise);
 
@@ -74,34 +81,70 @@ class XvideosProvider extends Provider {
     const metadatas = [];
     const $ = load(html);
 
-    $('div.thumb-block').each((index, element) => {
-      const $div = $(element);
+    const seen = new Set();
 
-      const link = $div.find('a').first();
-      const img = $div.find('img').first();
+$('div.thumb-block').each((index, element) => {
+  const $div = $(element);
 
-      const href = link.attr('href');
-      const title = link.attr('title');
-      const thumb =    
-  img.attr('data-thumb_url') ||    
-  img.attr('data-thumb') ||    
-  img.attr('data-src') ||    
-  img.attr('data-original') ||    
-  img.attr('src');
+  const link = $div.find('a').first();
+  const img = $div.find('img').first();
 
-      if (href) {
-        const id = new URL(href, this.baseUrl).href;
+  const href = link.attr('href');
+  const title = link.attr('title');
 
-        metadatas.push(  
-          new meta.MetaPreview(  
-            id.replace('/THUMBNUM', ''),  
-            Provider.TYPE,  
-            title,  
-            thumb  
-          )  
-        );  
-      }  
-    });
+  const thumb =
+    img.attr('data-thumb_url') ||
+    img.attr('data-thumb') ||
+    img.attr('data-src') ||
+    img.attr('data-original') ||
+    img.attr('src');
+
+  if (!href) return;
+
+  let id = new URL(href, this.baseUrl).href;
+
+  // 🔥 STRONG NORMALIZATION
+  id = id
+    .replace(/\/THUMBNUM.*/, '')
+    .replace(/\/+$/, '');
+
+  // 🔥 DEDUPE
+  if (seen.has(id)) return;
+  seen.add(id);
+
+let fixedThumb = thumb;
+
+if (fixedThumb && fixedThumb.startsWith('//')) {
+  fixedThumb = 'https:' + fixedThumb;
+}
+
+const safeThumb =
+  fixedThumb && !fixedThumb.includes('lightbox-blank')
+    ? fixedThumb
+    : 'https://via.placeholder.com/320x180?text=No+Preview';
+
+if (!safeThumb || safeThumb.includes('lightbox-blank')) {
+  const htmlBlock = $div.html();
+  const match = htmlBlock.match(/thumb_url":"(https:[^"]+)"/);
+
+  if (match) {
+    safeThumb = match[1].replace(/\\\//g, '/');
+  }
+}
+
+if (!thumb) {
+  logger.debug({ href }, 'No thumbnail found in catalog');
+}
+
+  metadatas.push(
+    new meta.MetaPreview(
+      id,
+      Provider.TYPE,
+      title,
+      safeThumb
+    )
+  );
+});
 
     return metadatas;
   }
@@ -194,21 +237,22 @@ class XvideosProvider extends Provider {
   streamsResponse.streams = streamsResponse.streams.map(s => {
 
     // ✅ SAFE RESOLUTION FALLBACK
-    const resolution =
-      s.resolution ||
-      (s.url?.match(/(\d{3,4})p/)?.[1] + 'p') ||
-      'unknown';
+    const match = s.url?.match(/(\d{3,4})p/);
+const resolution =
+  s.resolution ||
+  (match ? match[1] + 'p' : null) ||
+  'unknown';
 
     // ✅ SAFE URL BUILD (DO NOT BREAK PATH)
     let finalUrl = s.url;
 
-    if (!s.url.startsWith('http')) {
-      const base = metaData.videoPageUrl.substring(
-        0,
-        metaData.videoPageUrl.lastIndexOf('/') + 1
-      );
-      finalUrl = base + s.url;
-    }
+if (!s.url.startsWith('http') && metaData.videoPageUrl) {
+  const base = metaData.videoPageUrl.substring(
+    0,
+    metaData.videoPageUrl.lastIndexOf('/') + 1
+  );
+  finalUrl = base + s.url;
+}
 
     return {
       ...s,
