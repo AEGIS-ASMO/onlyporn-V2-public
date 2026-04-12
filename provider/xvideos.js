@@ -273,24 +273,42 @@ if (!safeThumb) {
       : [];
 
 /* =========================
-   🔥 FINAL POSTER FIX (GLOBAL)
+   🔥 FINAL POSTER FIX (BULLETPROOF)
 ========================= */
 if (poster) {
 
-  // protocol fix
+  // ✅ force protocol
   if (poster.startsWith('//')) {
     poster = 'https:' + poster;
   }
 
-  // 🔥 CRITICAL: AVIF → JPG (ALWAYS RUN)
-  if (poster.includes('.avif')) {
-    poster = poster
-      .replace(/xv_\d+_p\.avif/, 'xv_25_t.jpg')
-      .replace(/xv_\d+\.avif/, 'xv_25_t.jpg');
+  // ✅ normalize ALL cdn domains
+  poster = poster
+    .replace('thumbs-gcore', 'thumb-cdn77')
+    .replace(/thumb-cdn\d+/g, 'thumb-cdn77');
+
+  // ✅ 🔥 AVIF → JPG (SMART conversion)
+  if (poster.endsWith('.avif')) {
+
+    // case 1: xv_15_p.avif → xv_15_p.jpg (BEST QUALITY SAFE)
+    poster = poster.replace('.avif', '.jpg');
+
+    // case 2 fallback if above fails pattern later
+    if (!poster.includes('_p.jpg')) {
+      poster = poster
+        .replace(/xv_\d+_p\.jpg/, 'xv_15_p.jpg')
+        .replace(/xv_\d+\.jpg/, 'xv_15_p.jpg');
+    }
   }
 
-  // optional CDN normalize
-  poster = poster.replace('thumbs-gcore', 'thumb-cdn77');
+  // ✅ 🔥 ensure usable format
+  if (!poster.match(/\.(jpg|jpeg|webp)$/)) {
+    poster = poster.replace(/\.\w+$/, '.jpg');
+  }
+}
+
+if (!poster) {
+  poster = background || null;
 }
 
   /* =========================
