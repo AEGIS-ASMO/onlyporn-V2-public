@@ -285,28 +285,47 @@ safeThumb = safeThumb
 
 
 /* =========================
-   🔥 FINAL POSTER FIX (CORRECT)
+   🔥 POSTER SELECTION (SMART + SAFE)
 ========================= */
-if (poster) {
 
-  if (poster.startsWith('//')) {
-    poster = 'https:' + poster;
-  }
+let posterCandidates = [];
 
-  poster = poster
-    .replace('thumbs-gcore', 'thumb-cdn77')
-    .replace(/thumb-cdn\d+/g, 'thumb-cdn77');
+// 1️⃣ direct extracted sources
+if (background) posterCandidates.push(background);
 
-  // 🔥 FORCE SAFE STATIC IMAGE ONLY
-  poster = poster
-    .replace(/\.avif/g, '.jpg')
-    .replace(/xv_\d+_p\.\w+/, 'xv_15_t.jpg')
-    .replace(/xv_\d+\.\w+/, 'xv_15_t.jpg');
-}
+// 2️⃣ CDN regex matches
+const matchCdn = html.match(regexThumbCdn);
+if (matchCdn) posterCandidates.push(matchCdn[0]);
 
-// fallback
+const matchSlide = html.match(regexThumbSlide);
+if (matchSlide) posterCandidates.push(matchSlide[0]);
+
+// 3️⃣ normalize candidates
+posterCandidates = posterCandidates
+  .map(p => {
+    if (!p) return null;
+
+    if (p.startsWith('//')) p = 'https:' + p;
+
+    return p
+      .replace('thumbs-gcore', 'thumb-cdn77')
+      .replace(/thumb-cdn\d+/g, 'thumb-cdn77');
+  })
+  .filter(Boolean);
+
+// 4️⃣ PRIORITY SORTING (IMPORTANT)
+const score = (url) => {
+  if (url.includes('_t.')) return 3; // BEST (stable thumbnail)
+  if (url.includes('_169')) return 2;
+  if (url.includes('_p.')) return 1; // risky preview
+  return 0;
+};
+
+poster = posterCandidates.sort((a, b) => score(b) - score(a))[0] || null;
+
+// 5️⃣ SAFE FALLBACK ONLY
 if (!poster) {
-  poster = background || 'https://thumb-cdn77.xvideos-cdn.com/default.jpg';
+  poster = 'https://thumb-cdn77.xvideos-cdn.com/default.jpg';
 }
 
   /* =========================
