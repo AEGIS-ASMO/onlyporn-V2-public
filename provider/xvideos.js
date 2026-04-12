@@ -12,11 +12,14 @@ const cleanTitle = (title = '') =>
     .replace(/^xvideos\s*/i, '')
     .trim();
 
-const normalizeUrl = (url) =>
-  url
-    ?.replace(/^\/\//, 'https://')
+const normalizeUrl = (url) => {
+  if (!url || typeof url !== 'string') return undefined;
+
+  return url
+    .replace(/^\/\//, 'https://')
     .replace(/thumb-cdn\d+/, 'thumb-cdn77')
-    .replace(/\.avif/g, '.jpg'); 
+    .replace(/\.avif/g, '.jpg');
+}; 
   
 /* =========================  
    🔥 ADDED CACHE  
@@ -263,14 +266,19 @@ if (isBroken) {
     metaMap['og:image'] ||
     null;
 
-  const poster =
-  normalizeUrl(
-    metaMap['og:image'] ||
-    background ||
-    html.match(/html5player\.setThumbUrl169\(['"]([^'"]+)['"]\)/)?.[1] ||
-    html.match(/html5player\.setThumbUrl\(['"]([^'"]+)['"]\)/)?.[1] ||
-    html.match(/thumb-cdn\d+[^"']+xv_\d+_[pt]\.(jpg|avif)/)?.[0]
-  ) || DEFAULT_POSTER;
+  let poster =
+  metaMap['og:image'] ||
+  extract(regexThumb169) ||
+  extract(regexThumb) ||
+  html.match(/thumbs?[-\w]*\.xvideos-cdn\.com[^"']+xv_\d+_[tp]\.(jpg|avif)/)?.[0] ||
+  html.match(/thumbs?[-\w]*\.xvideos-cdn\.com[^"']+\.jpg/)?.[0] ||
+  DEFAULT_POSTER;
+
+poster = normalizeUrl(poster);
+
+if (!poster || typeof poster !== 'string' || poster.includes('undefined')) {
+  poster = DEFAULT_POSTER;
+}
 
   /* =========================
      GENRES
