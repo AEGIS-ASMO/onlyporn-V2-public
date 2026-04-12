@@ -102,9 +102,12 @@ if (htmlCache.size > 100) {
     const href = $(el).attr('href');
     if (!href || !href.startsWith('/video')) return;
 
-    const id = new URL(href, this.baseUrl)
-      .pathname
-      .replace(/\/$/, '');
+    let id = new URL(href, this.baseUrl).href;
+
+id = id
+  .split('?')[0]
+  .replace(/\/THUMBNUM.*/, '')
+  .replace(/\/$/, '');
 
     if (seen.has(id)) return;
     seen.add(id);
@@ -118,9 +121,22 @@ if (htmlCache.size > 100) {
       img.attr('data-src') ||
       img.attr('src');
 
-    thumb = normalizeUrl(thumb) || DEFAULT_POSTER;
+    thumb = normalizeUrl(thumb);
 
-    const titleRaw = $(el).attr('title') || 'Video';
+if (!thumb || thumb.includes('lightbox-blank')) {
+  thumb = DEFAULT_POSTER;
+}
+
+    let titleRaw =
+  $(el).attr('title') ||
+  $(el).find('img').attr('alt') ||
+  $(el).closest('div.thumb-block')
+    .find('.thumb-under p > a')
+    .attr('title') ||
+  $(el).closest('div.thumb-block')
+    .find('.thumb-under p > a')
+    .text() ||
+  'Video';
 
     metadatas.push(
       new meta.MetaPreview(
@@ -160,9 +176,9 @@ const hasVideo =
   /html5player\.setVideo(HLS|UrlHigh|UrlLow)\(/.test(html);
 
 const isBroken =
-  !html || html.length < 300;
-
-if (!hasVideo && isBroken) {
+  !hasVideoSources &&
+  !jsonContentUrl &&
+  !html.includes('html5player'); {
   logger.warn('Invalid video page (real failure)');
 
   return {
@@ -251,7 +267,7 @@ if (!hasVideo && isBroken) {
     background ||
     html.match(/html5player\.setThumbUrl169\(['"]([^'"]+)['"]\)/)?.[1] ||
     html.match(/html5player\.setThumbUrl\(['"]([^'"]+)['"]\)/)?.[1] ||
-    html.match(/thumb-cdn\d+\.xvideos-cdn\.com\/[^"']+xv_\d+_[pt]\.(jpg|avif)/)?.[0]
+    html.match(/thumb-cdn\d+[^"']+xv_\d+_[pt]\.(jpg|avif)/)?.[0]
   ) || DEFAULT_POSTER;
 
   /* =========================
@@ -267,9 +283,9 @@ if (!hasVideo && isBroken) {
      META RESPONSE
   ========================= */
   const metaResponse = new meta.MetaResponse(
-    id,
-    Provider.TYPE,
-    metaMap['og:title'],
+  id,
+  Provider.TYPE,
+  cleanTitle(metaMap['og:title'] || 'Video'),
     {
       links,
       description: metaMap['description'],
