@@ -120,26 +120,37 @@ if (fixedThumb && fixedThumb.startsWith('//')) {
   fixedThumb = 'https:' + fixedThumb;  
 }  
   
-let safeThumb =  
-  fixedThumb && !fixedThumb.includes('lightbox-blank')  
-    ? fixedThumb  
-    : null;  
-  
-// 🔥 light fallback from inline html (cheap, keep this)  
-if (!safeThumb) {  
-  const htmlBlock = $div.html();  
-  const match = htmlBlock.match(/thumb_url":"(https:[^"]+)"/);  
-  
-  if (match) {  
-    safeThumb = match[1].replace(/\\\//g, '/');  
-  }  
-}  
-  
-// ❌ NO placeholder here anymore  
-  
-if (!safeThumb) {  
-  logger.debug({ href }, 'No usable thumbnail');  
-}  
+let safeThumb =
+  fixedThumb && !fixedThumb.includes('lightbox-blank')
+    ? fixedThumb
+    : null;
+
+// fallback from inline html
+if (!safeThumb) {
+  const htmlBlock = $div.html();
+  const match = htmlBlock.match(/thumb_url":"(https:[^"]+)"/);
+
+  if (match) {
+    safeThumb = match[1].replace(/\\\//g, '/');
+  }
+}
+
+// 🔥 FINAL BULLETPROOF FALLBACK
+if (!safeThumb) {
+  // try to build from video id
+  const match = id.match(/video\.([^/]+)/);
+  if (match) {
+    safeThumb = `https://thumb-cdn77.xvideos-cdn.com/${match[1]}/xv_15_t.jpg`;
+  } else {
+    safeThumb = 'https://thumb-cdn77.xvideos-cdn.com/default.jpg';
+  }
+}
+
+// 🔥 normalize ALWAYS
+safeThumb = safeThumb
+  .replace('thumbs-gcore', 'thumb-cdn77')
+  .replace(/thumb-cdn\d+/g, 'thumb-cdn77')
+  .replace(/\.avif/g, '.jpg');  
   
   metadatas.push(  
     new meta.MetaPreview(  
@@ -272,11 +283,9 @@ if (!safeThumb) {
       ? metaMap['keywords'].split(',').map(g => g.trim())
       : [];
 
+
 /* =========================
-   🔥 FINAL POSTER FIX (BULLETPROOF)
-========================= */
-/* =========================
-   🔥 FINAL POSTER FIX (REAL FIX)
+   🔥 FINAL POSTER FIX (CLEAN + CORRECT)
 ========================= */
 if (poster) {
 
@@ -290,16 +299,18 @@ if (poster) {
     .replace('thumbs-gcore', 'thumb-cdn77')
     .replace(/thumb-cdn\d+/g, 'thumb-cdn77');
 
-  // 🔥 ALWAYS FORCE SAFE FORMAT (NO CONDITIONS)
-  poster = poster
-    .replace(/xv_\d+_p\.avif/, 'xv_15_t.jpg')
-    .replace(/xv_\d+_p\.jpg/, 'xv_15_t.jpg')
-    .replace(/xv_\d+\.avif/, 'xv_15_t.jpg')
-    .replace(/xv_\d+\.jpg/, 'xv_15_t.jpg');
+  // ✅ convert AVIF → JPG only
+  poster = poster.replace(/\.avif/g, '.jpg');
+
+  // 🔥 FIX: upgrade thumbnail → preview (NOT the opposite)
+  if (poster.includes('_t.')) {
+    poster = poster.replace(/xv_\d+_t\.\w+/, 'xv_15_p.jpg');
+  }
 }
 
+// 🔥 FINAL FALLBACK (safe)
 if (!poster) {
-  poster = background || null;
+  poster = background || 'https://thumb-cdn77.xvideos-cdn.com/default.jpg';
 }
 
   /* =========================
