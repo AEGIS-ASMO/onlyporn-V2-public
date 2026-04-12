@@ -82,39 +82,19 @@ class XvideosProvider extends Provider {
 
       const href = link.attr('href');
       const title = link.attr('title');
-      let thumb =
-  img.attr('data-thumb_url') ||
-  img.attr('data-thumb') ||
-  img.attr('data-src') ||
-  img.attr('data-original') ||
+      let thumb =    
+  img.attr('data-thumb_url') ||    
+  img.attr('data-thumb') ||    
+  img.attr('data-src') ||    
+  img.attr('data-original') ||    
   img.attr('src');
 
-// 🔥 FIX 1: normalize protocol
 if (thumb && thumb.startsWith('//')) {
   thumb = 'https:' + thumb;
 }
 
-// 🔥 FIX 2: fix lazy-load placeholders
-if (thumb && thumb.includes('lightbox-blank')) {
-  thumb =
-    img.attr('data-src') ||
-    img.attr('data-thumb_url') ||
-    img.attr('data-original');
-}
-
-// 🔥 FIX 3: ensure full URL
-if (thumb && !thumb.startsWith('http')) {
-  thumb = 'https://www.xvideos.com' + thumb;
-}
-
 if (!thumb || thumb.includes('lightbox-blank')) {
-  const data = $div.html();
-
-  const match = data.match(/thumb_url":"(https:[^"]+)"/);
-
-  if (match) {
-    thumb = match[1].replace(/\\\//g, '/');
-  }
+  thumb = null;
 }
 
 if (!thumb) {
