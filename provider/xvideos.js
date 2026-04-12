@@ -193,13 +193,25 @@ if (!safeThumb) {
       extract(regexVideoHigh) ||
       extract(regexVideoLow);
 
-    let background = extract(regexThumbnail);
+   // ✅ FIRST build metaMap
+const metaMap = {};
+$('meta').each((i, e) => {
+  const attribs = e.attribs;
+  metaMap[attribs.name || attribs.property] = attribs.content;
+});
 
-    const metaMap = {};
-    $('meta').each((i, e) => {
-      const attribs = e.attribs;
-      metaMap[attribs.name || attribs.property] = attribs.content;
-    });
+// ✅ THEN extract thumbnail
+let background = extract(regexThumbnail);
+
+// ✅ fallback if regex fails
+if (!background) {
+  background = metaMap['og:image'];
+}
+
+// ✅ poster (higher quality if possible)
+const poster = background
+  ? background.replace('thumbs169', 'thumbs169l')
+  : null;
 
     const genres =
       metaMap['keywords'] ?
@@ -207,16 +219,17 @@ if (!safeThumb) {
       [];
 
     const metaResponse = new meta.MetaResponse(
-      id,
-      Provider.TYPE,
-      metaMap['og:title'] || 'XVideos Video',
-      {
-        links,
-        description: metaMap['description'],
-        background,
-        genres
-      }
-    );
+  id,
+  Provider.TYPE,
+  metaMap['og:title'] || 'XVideos Video',
+  {
+    links,
+    description: metaMap['description'],
+    background,
+    poster, // 🔥 ADD THIS LINE
+    genres
+  }
+);
 
     logger.debug({ videoPageUrl }, 'XVideos extracted video URL');
 
