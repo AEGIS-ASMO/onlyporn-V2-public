@@ -288,18 +288,19 @@ if (poster) {
     .replace(/thumb-cdn\d+/g, 'thumb-cdn77');
 
   // ✅ 🔥 AVIF → JPG (SMART conversion)
-  if (poster.endsWith('.avif')) {
+  if (poster && poster.includes('.avif')) {
 
-    // case 1: xv_15_p.avif → xv_15_p.jpg (BEST QUALITY SAFE)
-    poster = poster.replace('.avif', '.jpg');
+  const base = poster.replace('.avif', '');
 
-    // case 2 fallback if above fails pattern later
-    if (!poster.includes('_p.jpg')) {
-      poster = poster
-        .replace(/xv_\d+_p\.jpg/, 'xv_15_p.jpg')
-        .replace(/xv_\d+\.jpg/, 'xv_15_p.jpg');
-    }
-  }
+  const candidates = [
+    base + '.jpg',                         // try same variant
+    base.replace('_p', '_t') + '.jpg',     // fallback to thumbnail
+    base.replace(/xv_\d+/, 'xv_25') + '_t.jpg' // safe generic
+  ];
+
+  // pick first candidate (no HEAD check here)
+  poster = candidates[0];
+}
 
   // ✅ 🔥 ensure usable format
   if (!poster.match(/\.(jpg|jpeg|webp)$/)) {
