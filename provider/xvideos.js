@@ -265,67 +265,18 @@ if (
     null;
 
   /* =========================
-     POSTER (HIGH PRIORITY)
-  ========================= */
-  let poster = null;
-
-  // 1️⃣ upgrade known thumbs169 → large
-  if (background && background.includes('thumbs169')) {
-    poster = background.replace('thumbs169', 'thumbs169l');
-  }
-
-  // 2️⃣ use background if already good
-  if (!poster && background) {
-    poster = background;
-  }
-
-  // 3️⃣ 🔥 AVIF CDN (YOUR MAIN FIX)
-  if (!poster) {
-    const match = html.match(regexThumbCdn);
-    if (match) {
-      poster = match[0];
-    }
-  }
-
-  // 4️⃣ slide preview fallback (last resort)
-  if (!poster) {
-    const match = html.match(regexThumbSlide);
-    if (match) {
-      poster = match[0];
-    }
-  }
-
-  // 5️⃣ final sanity cleanup
-  if (poster && poster.startsWith('//')) {
-    poster = 'https:' + poster;
-  }
-
-  /* =========================
-     GENRES
-  ========================= */
-  const genres =
-    metaMap['keywords']
-      ? metaMap['keywords'].split(',').map(g => g.trim())
-      : [];
-
-
-/* =========================
    POSTER (CLEAN + STABLE)
 ========================= */
 
 let poster = null;
 
-/* 1️⃣ BEST SOURCE (thumb attribute from listing page / video page) */
-if (background) {
-  poster = background;
-}
+/* 1️⃣ BEST SOURCE (video page / catalog thumb / og:image) */
+poster =
+  background ||
+  metaMap['og:image'] ||
+  null;
 
-/* 2️⃣ og:image fallback */
-if (!poster && metaMap['og:image']) {
-  poster = metaMap['og:image'];
-}
-
-/* 3️⃣ embedded player thumb */
+/* 2️⃣ embedded player thumbs */
 if (!poster) {
   const m =
     html.match(/html5player\.setThumbUrl169\(['"]([^'"]+)['"]\)/) ||
@@ -334,7 +285,7 @@ if (!poster) {
   if (m) poster = m[1];
 }
 
-/* 4️⃣ CDN fallback ONLY (thumbnail version, NOT preview) */
+/* 3️⃣ CDN fallback (ONLY stable thumbnails) */
 if (!poster) {
   const m = html.match(
     /https:\/\/thumb-cdn\d+\.xvideos-cdn\.com\/[^'"]+xv_\d+_t\.jpg/
@@ -343,7 +294,7 @@ if (!poster) {
   if (m) poster = m[0];
 }
 
-/* 5️⃣ cleanup */
+/* 4️⃣ cleanup */
 if (poster && poster.startsWith('//')) {
   poster = 'https:' + poster;
 }
@@ -355,10 +306,18 @@ if (poster) {
     .replace(/\.avif/g, '.jpg');
 }
 
-/* 6️⃣ final fallback */
+/* 5️⃣ final fallback */
 if (!poster) {
   poster = 'https://thumb-cdn77.xvideos-cdn.com/default.jpg';
 }
+
+  /* =========================
+     GENRES
+  ========================= */
+  const genres =
+    metaMap['keywords']
+      ? metaMap['keywords'].split(',').map(g => g.trim())
+      : [];
 
 
   /* =========================
