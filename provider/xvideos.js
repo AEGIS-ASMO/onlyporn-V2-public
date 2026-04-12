@@ -85,50 +85,40 @@ class XvideosProvider extends Provider {
       let thumb =
   img.attr('data-thumb_url') ||
   img.attr('data-thumb') ||
-  $div.attr('data-thumb') ||          // ✅ NEW (very important)
-  $div.attr('data-src') ||            // ✅ NEW
   img.attr('data-src') ||
   img.attr('data-original') ||
   img.attr('src');
 
-// ❌ remove useless placeholders
+// 🔥 FIX 1: normalize protocol
+if (thumb && thumb.startsWith('//')) {
+  thumb = 'https:' + thumb;
+}
+
+// 🔥 FIX 2: fix lazy-load placeholders
 if (thumb && thumb.includes('lightbox-blank')) {
-  thumb = null;
+  thumb =
+    img.attr('data-src') ||
+    img.attr('data-thumb_url') ||
+    img.attr('data-original');
 }
 
-// ✅ FINAL FALLBACK: build thumbnail from video ID
-if (!thumb && href) {
-  try {
-    const videoId = href.split('/video')[1]?.split('/')[0];
-
-    if (videoId) {
-      thumb = `https://img-cdn.xvideos-cdn.com/videos/thumbs169/${videoId[0]}/${videoId}/xv_0_169.jpg`;
-    }
-  } catch (e) {}
-}
-
-// ✅ Upgrade quality
-if (thumb) {
-  thumb = thumb
-    .replace(/_t\.jpg/, '_169.jpg')
-    .replace(/_l\.jpg/, '_169.jpg');
+// 🔥 FIX 3: ensure full URL
+if (thumb && !thumb.startsWith('http')) {
+  thumb = 'https://www.xvideos.com' + thumb;
 }
 
       if (href) {
         const id = new URL(href, this.baseUrl).href;
 
-        metadatas.push(
-          new meta.MetaPreview(
-  id,
-  Provider.TYPE,
-  title,
-  null,        // ❌ don't pass landscape as poster
-  {
-    background: thumb // ✅ correct place
-  }
-)
-        );
-      }
+        metadatas.push(  
+          new meta.MetaPreview(  
+            id.replace('/THUMBNUM', ''),  
+            Provider.TYPE,  
+            title,  
+            thumb  
+          )  
+        );  
+      }  
     });
 
     return metadatas;
