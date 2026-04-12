@@ -248,16 +248,6 @@ if (!safeThumb) {
     const match = html.match(regexThumbCdn);
     if (match) {
       poster = match[0];
-
-      // optional quality boost
-      // 🔥 FORCE COMPATIBLE FORMAT
-if (poster?.endsWith('.avif')) {
-  const jpgFallback = poster
-    .replace(/xv_\d+_p\.avif/, 'xv_25_t.jpg')
-    .replace('thumbs-gcore', 'thumb-cdn77');
-
-  poster = jpgFallback;
-}
     }
   }
 
@@ -281,6 +271,27 @@ if (poster?.endsWith('.avif')) {
     metaMap['keywords']
       ? metaMap['keywords'].split(',').map(g => g.trim())
       : [];
+
+/* =========================
+   🔥 FINAL POSTER FIX (GLOBAL)
+========================= */
+if (poster) {
+
+  // protocol fix
+  if (poster.startsWith('//')) {
+    poster = 'https:' + poster;
+  }
+
+  // 🔥 CRITICAL: AVIF → JPG (ALWAYS RUN)
+  if (poster.includes('.avif')) {
+    poster = poster
+      .replace(/xv_\d+_p\.avif/, 'xv_25_t.jpg')
+      .replace(/xv_\d+\.avif/, 'xv_25_t.jpg');
+  }
+
+  // optional CDN normalize
+  poster = poster.replace('thumbs-gcore', 'thumb-cdn77');
+}
 
   /* =========================
      META RESPONSE
