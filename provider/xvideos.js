@@ -200,26 +200,34 @@ $('meta').each((i, e) => {
   metaMap[attribs.name || attribs.property] = attribs.content;
 });
 
-let background =
-  extract(regexThumbnail) ||
-  metaMap['og:image'] ||
-  metaMap['twitter:image'];
+let background = extract(regexThumbnail);
 
-if (background) {
-  background = background.replace(/\\\//g, '/');
+// ✅ fallback 1: og:image
+if (!background) {
+  background = metaMap['og:image'];
 }
 
-// 🧠 If it's already CDN "thumb-cdn77", DO NOT modify it
+// 🔥 NEW: extract from JSON / inline player config
+if (!background) {
+  const match = html.match(/setThumbUrl\(['"]([^'"]+)['"]\)/);
+  if (match) {
+    background = match[1].replace(/\\\//g, '/');
+  }
+}
+
+// 🔥 FINAL fallback (THIS fixes your exact issue)
+if (!background) {
+  const match = html.match(/https:\/\/thumb-cdn77[^"]+\.avif/);
+  if (match) {
+    background = match[0];
+  }
+}
+
+// ✅ poster logic
 let poster = background;
 
-const isThumbCdn = poster?.includes('thumb-cdn77.xvideos-cdn.com');
-
-// only upgrade OLD thumbs format
-if (poster && !isThumbCdn) {
-  poster = poster
-    .replace('thumbs169', 'thumbs169l')
-    .replace('thumbs169lll', 'thumbs169l')
-    .replace('/thumbs/', '/thumbs169l/');
+if (poster && poster.includes('thumbs169')) {
+  poster = poster.replace('thumbs169', 'thumbs169l');
 }
 
     const genres =
