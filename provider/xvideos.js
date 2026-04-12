@@ -82,38 +82,12 @@ class XvideosProvider extends Provider {
 
       const href = link.attr('href');
       const title = link.attr('title');
-      let thumb =
-  img.attr('data-thumb_url') ||
-  img.attr('data-thumb') ||
-  img.attr('data-src') ||
-  img.attr('data-original') ||
+      const thumb =    
+  img.attr('data-thumb_url') ||    
+  img.attr('data-thumb') ||    
+  img.attr('data-src') ||    
+  img.attr('data-original') ||    
   img.attr('src');
-
-if (!thumb || thumb.includes('lightbox-blank')) {
-  const htmlBlock = $div.html();
-
-  const match =
-    htmlBlock.match(/https:\/\/thumb(?:s)?-(?:cdn77|gcore)\.xvideos-cdn\.com\/[^"'\\s]+\.jpg/);
-
-  if (match) {
-    thumb = match[0];
-  }
-}
-
-if (!thumb || thumb.includes('lightbox-blank')) {
-  const match = html.match(
-    /https:\/\/thumb(?:s)?-(?:cdn77|gcore)\.xvideos-cdn\.com\/[^"'\\s]+\.jpg/g
-  );
-
-  if (match) {
-    thumb = match[index % match.length]; // stable mapping
-  }
-}
-
-const idMatch = href?.match(/\/video(\d+)\//);
-if (idMatch) {
-  thumb = `https://img-egc.xvideos-cdn.com/videos/${idMatch[1][0]}/${idMatch[1]}/${idMatch[1]}_169.jpg`;
-}
 
       if (href) {
         const id = new URL(href, this.baseUrl).href;
