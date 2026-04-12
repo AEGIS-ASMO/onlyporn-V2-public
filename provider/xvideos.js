@@ -82,36 +82,12 @@ class XvideosProvider extends Provider {
 
       const href = link.attr('href');
       const title = link.attr('title');
-      let thumb =
+      const thumb =
   img.attr('data-thumb_url') ||
   img.attr('data-thumb') ||
   img.attr('data-src') ||
   img.attr('data-original') ||
-  img.attr('src') ||
-  $div.attr('data-thumb') ||           // 🔥 NEW fallback
-  $div.attr('data-thumb_url');         // 🔥 NEW fallback
-
-/* =========================
-   🔥 SAFE THUMB FIX
-========================= */
-if (thumb) {
-  // Fix protocol-relative URLs (//img...)
-  if (thumb.startsWith('//')) {
-    thumb = 'https:' + thumb;
-  }
-
-  // Only upgrade if clearly thumbnail
-  if (thumb.includes('_t.')) {
-    thumb = thumb.replace('_t.', '_p.');
-  }
-}
-
-/* =========================
-   🔥 FINAL FALLBACK (CRITICAL)
-========================= */
-if (!thumb) {
-  thumb = 'https://via.placeholder.com/320x180?text=No+Preview';
-}
+  img.attr('src');
 
       if (href) {
         const id = new URL(href, this.baseUrl).href;
