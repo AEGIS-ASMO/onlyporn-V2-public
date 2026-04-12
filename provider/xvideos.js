@@ -97,6 +97,16 @@ if (!thumb || thumb.includes('lightbox-blank')) {
   thumb = null;
 }
 
+if (!thumb && href) {
+  const match = href.match(/video(\d+)/);
+
+  if (match) {
+    const videoId = match[1];
+
+    thumb = `https://img.xvideos-cdn.com/videos/thumbs169/${videoId}.jpg`;
+  }
+}
+
 if (!thumb) {
   thumb = 'https://via.placeholder.com/320x180?text=No+Preview';
 }
