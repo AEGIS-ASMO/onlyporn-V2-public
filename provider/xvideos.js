@@ -82,37 +82,37 @@ class XvideosProvider extends Provider {
 
       const href = link.attr('href');
       const title = link.attr('title');
-      let thumb =    
-  img.attr('data-thumb_url') ||    
-  img.attr('data-thumb') ||    
-  img.attr('data-src') ||    
-  img.attr('data-original') ||    
+      let thumb =
+  img.attr('data-thumb_url') ||
+  img.attr('data-thumb') ||
+  img.attr('data-src') ||
+  img.attr('data-original') ||
   img.attr('src');
 
-if (thumb && thumb.startsWith('//')) {
-  thumb = 'https:' + thumb;
-}
-
 if (!thumb || thumb.includes('lightbox-blank')) {
-  thumb = null;
-}
+  const htmlBlock = $div.html();
 
-if (!thumb && href) {
-  const match = href.match(/video(\d+)/);
+  const match =
+    htmlBlock.match(/https:\/\/thumb(?:s)?-(?:cdn77|gcore)\.xvideos-cdn\.com\/[^"'\\s]+\.jpg/);
 
   if (match) {
-    const videoId = match[1];
-
-    thumb = `https://img.xvideos-cdn.com/videos/thumbs169/${videoId}.jpg`;
+    thumb = match[0];
   }
 }
 
-if (!thumb) {
-  thumb = 'https://via.placeholder.com/320x180?text=No+Preview';
+if (!thumb || thumb.includes('lightbox-blank')) {
+  const match = html.match(
+    /https:\/\/thumb(?:s)?-(?:cdn77|gcore)\.xvideos-cdn\.com\/[^"'\\s]+\.jpg/g
+  );
+
+  if (match) {
+    thumb = match[index % match.length]; // stable mapping
+  }
 }
 
-if (!thumb) {
-  logger.warn({ title, href }, 'Missing thumbnail');
+const idMatch = href?.match(/\/video(\d+)\//);
+if (idMatch) {
+  thumb = `https://img-egc.xvideos-cdn.com/videos/${idMatch[1][0]}/${idMatch[1]}/${idMatch[1]}_169.jpg`;
 }
 
       if (href) {
