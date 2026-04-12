@@ -176,13 +176,23 @@ safeThumb = safeThumb
 
   const $ = load(html);
 
-if (
-  !html ||
-  html.includes('Not found') ||
-  html.includes('<title>Not found') ||
-  /404/i.test(html)
-) {
-  logger.warn('Invalid video page (404)');
+const hasVideoSources =
+  /html5player\.setVideo(HLS|UrlHigh|UrlLow)\(/.test(html);
+
+let jsonContentUrl = null;
+
+try {
+  const json = JSON.parse(
+    $('script[type="application/ld+json"]').first().text()
+  );
+  jsonContentUrl = json?.contentUrl || null;
+} catch (e) {}
+
+const looksLikeNotFound =
+  (!html || html.trim().length < 500);
+
+if (!hasVideoSources && !jsonContentUrl && looksLikeNotFound) {
+  logger.warn('Invalid video page (real failure)');
 
   return {
     metaResponse: new meta.MetaResponse(
