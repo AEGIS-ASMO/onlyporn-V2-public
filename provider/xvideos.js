@@ -1,7 +1,22 @@
 const { load } = require('cheerio');  
 const logger = require('../logger');  
 const { meta } = require('../model');  
-const Provider = require('./provider');  
+const Provider = require('./provider');
+
+const DEFAULT_POSTER =
+  'https://thumb-cdn77.xvideos-cdn.com/default.jpg';
+
+const cleanTitle = (title = '') =>
+  title
+    .replace(/^xvideos\s*video\s*/i, '')
+    .replace(/^xvideos\s*/i, '')
+    .trim();
+
+const normalizeUrl = (url) =>
+  url
+    ?.replace(/^\/\//, 'https://')
+    .replace(/thumb-cdn\d+/, 'thumb-cdn77')
+    .replace(/\.avif/g, '.jpg'); 
   
 /* =========================  
    🔥 ADDED CACHE  
@@ -78,94 +93,47 @@ if (htmlCache.size > 100) {
     return `${url}${prefix}p=${this.page(skip)}`;  
   }  
   
-   getCatalogMetas(html) {  
-    const metadatas = [];  
-    const $ = load(html);  
-  
-    const seen = new Set();  
-  
-$('div.thumb-block').each((index, element) => {  
-  const $div = $(element);  
-  
-  const link = $div.find('a').first();  
-  const img = $div.find('img').first();  
-  
-  const href = link.attr('href');  
-  
-if (!href || !href.startsWith('/video')) return;  
-  
-let id = new URL(href, this.baseUrl).href.split('?')[0];  
-  const title = link.attr('title') || 'XVideos Video';  
-  
-  const thumb =  
-    img.attr('data-thumb_url') ||  
-    img.attr('data-thumb') ||  
-    img.attr('data-src') ||  
-    img.attr('data-original') ||  
-    img.attr('src');  
-  
-  // 🔥 STRONG NORMALIZATION  
-  id = id  
-  .split('?')[0]              // 🔥 IMPORTANT  
-  .replace(/\/THUMBNUM.*/, '')  
-  .replace(/\/+$/, '');  
-  
-  // 🔥 DEDUPE  
-  if (seen.has(id)) return;  
-  seen.add(id);  
-  
-let fixedThumb = thumb;  
-  
-if (fixedThumb && fixedThumb.startsWith('//')) {  
-  fixedThumb = 'https:' + fixedThumb;  
+   getCatalogMetas(html) {
+  const $ = load(html);
+  const metadatas = [];
+  const seen = new Set();
+
+  $('div.thumb-block a').each((_, el) => {
+    const href = $(el).attr('href');
+    if (!href || !href.startsWith('/video')) return;
+
+    const id = new URL(href, this.baseUrl)
+      .pathname
+      .replace(/\/$/, '');
+
+    if (seen.has(id)) return;
+    seen.add(id);
+
+    const parent = $(el).closest('div.thumb-block');
+    const img = parent.find('img').first();
+
+    let thumb =
+      img.attr('data-thumb_url') ||
+      img.attr('data-thumb') ||
+      img.attr('data-src') ||
+      img.attr('src');
+
+    thumb = normalizeUrl(thumb) || DEFAULT_POSTER;
+
+    const titleRaw = $(el).attr('title') || 'Video';
+
+    metadatas.push(
+      new meta.MetaPreview(
+        id,
+        Provider.TYPE,
+        cleanTitle(titleRaw),
+        thumb
+      )
+    );
+  });
+
+  return metadatas;
 }  
-  
-let safeThumb =
-  fixedThumb && !fixedThumb.includes('lightbox-blank')
-    ? fixedThumb
-    : null;
-
-// fallback from inline html
-if (!safeThumb) {
-  const htmlBlock = $div.html();
-  const match = htmlBlock.match(/thumb_url":"(https:[^"]+)"/);
-
-  if (match) {
-    safeThumb = match[1].replace(/\\\//g, '/');
-  }
-}
-
-// 🔥 FINAL BULLETPROOF FALLBACK
-if (!safeThumb) {
-  // try to build from video id
-  const match = id.match(/video\.([^/]+)/);
-  if (match) {
-    safeThumb = `https://thumb-cdn77.xvideos-cdn.com/${match[1]}/xv_15_t.jpg`;
-  } else {
-    safeThumb = 'https://thumb-cdn77.xvideos-cdn.com/default.jpg';
-  }
-}
-
-// 🔥 normalize ALWAYS
-safeThumb = safeThumb
-  .replace('thumbs-gcore', 'thumb-cdn77')
-  .replace(/thumb-cdn\d+/g, 'thumb-cdn77')
-  .replace(/\.avif/g, '.jpg');  
-  
-  metadatas.push(  
-    new meta.MetaPreview(  
-      id,  
-      Provider.TYPE,  
-      title,  
-      safeThumb  
-    )  
-  );  
-});  
-  
-  
-  
-    return metadatas;  
-  }  
   
   async getMetadata(args) {  
     const html = await this.fetchHtml(args.id);  
@@ -188,10 +156,13 @@ try {
   jsonContentUrl = json?.contentUrl || null;
 } catch (e) {}
 
-const looksLikeNotFound =
-  (!html || html.trim().length < 500);
+const hasVideo =
+  /html5player\.setVideo(HLS|UrlHigh|UrlLow)\(/.test(html);
 
-if (!hasVideoSources && !jsonContentUrl && looksLikeNotFound) {
+const isBroken =
+  !html || html.length < 300;
+
+if (!hasVideo && isBroken) {
   logger.warn('Invalid video page (real failure)');
 
   return {
@@ -274,52 +245,14 @@ if (!hasVideoSources && !jsonContentUrl && looksLikeNotFound) {
     metaMap['og:image'] ||
     null;
 
-  /* =========================
-   POSTER (CLEAN + STABLE)
-========================= */
-
-let poster = null;
-
-/* 1️⃣ BEST SOURCE (video page / catalog thumb / og:image) */
-poster =
-  background ||
-  metaMap['og:image'] ||
-  null;
-
-/* 2️⃣ embedded player thumbs */
-if (!poster) {
-  const m =
-    html.match(/html5player\.setThumbUrl169\(['"]([^'"]+)['"]\)/) ||
-    html.match(/html5player\.setThumbUrl\(['"]([^'"]+)['"]\)/);
-
-  if (m) poster = m[1];
-}
-
-/* 3️⃣ CDN fallback (ONLY stable thumbnails) */
-if (!poster) {
-  const m = html.match(
-    /https:\/\/thumb-cdn\d+\.xvideos-cdn\.com\/[^'"]+xv_\d+_t\.jpg/
-  );
-
-  if (m) poster = m[0];
-}
-
-/* 4️⃣ cleanup */
-if (poster && poster.startsWith('//')) {
-  poster = 'https:' + poster;
-}
-
-if (poster) {
-  poster = poster
-    .replace('thumbs-gcore', 'thumb-cdn77')
-    .replace(/thumb-cdn\d+/g, 'thumb-cdn77')
-    .replace(/\.avif/g, '.jpg');
-}
-
-/* 5️⃣ final fallback */
-if (!poster) {
-  poster = 'https://thumb-cdn77.xvideos-cdn.com/default.jpg';
-}
+  const poster =
+  normalizeUrl(
+    metaMap['og:image'] ||
+    background ||
+    html.match(/html5player\.setThumbUrl169\(['"]([^'"]+)['"]\)/)?.[1] ||
+    html.match(/html5player\.setThumbUrl\(['"]([^'"]+)['"]\)/)?.[1] ||
+    html.match(/thumb-cdn\d+\.xvideos-cdn\.com\/[^"']+xv_\d+_[pt]\.(jpg|avif)/)?.[0]
+  ) || DEFAULT_POSTER;
 
   /* =========================
      GENRES
@@ -336,7 +269,7 @@ if (!poster) {
   const metaResponse = new meta.MetaResponse(
     id,
     Provider.TYPE,
-    metaMap['og:title'] || 'XVideos Video',
+    metaMap['og:title'],
     {
       links,
       description: metaMap['description'],
