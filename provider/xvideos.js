@@ -224,11 +224,28 @@ if (!background) {
 }
 
 // ✅ poster logic
-let poster = background;
+let poster = null;
 
-if (poster && poster.includes('thumbs169')) {
-  poster = poster.replace('thumbs169', 'thumbs169l');
+// 1. existing best guess
+const extractPoster = extract(regexThumbnail);
+
+// 2. scan FULL html for avif poster pattern
+const avifMatch = html.match(
+  /https:\/\/thumb-cdn77\.xvideos-cdn\.com\/[^"']+_p\.avif/g
+);
+
+if (avifMatch && avifMatch.length) {
+  poster = avifMatch[0]; // BEST QUALITY
 }
+
+// 3. fallback chain
+if (!poster) {
+  poster = extractPoster ||
+           metaMap['og:image'] ||
+           null;
+}
+
+const background = poster;
 
     const genres =
       metaMap['keywords'] ?
