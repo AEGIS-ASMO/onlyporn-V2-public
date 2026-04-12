@@ -200,18 +200,27 @@ $('meta').each((i, e) => {
   metaMap[attribs.name || attribs.property] = attribs.content;
 });
 
-// ✅ THEN extract thumbnail
-let background = extract(regexThumbnail);
+let background =
+  extract(regexThumbnail) ||
+  metaMap['og:image'] ||
+  metaMap['twitter:image'];
 
-// ✅ fallback if regex fails
-if (!background) {
-  background = metaMap['og:image'];
+if (background) {
+  background = background.replace(/\\\//g, '/');
 }
 
-// ✅ poster (higher quality if possible)
-const poster = background
-  ? background.replace('thumbs169', 'thumbs169l')
-  : null;
+// 🧠 If it's already CDN "thumb-cdn77", DO NOT modify it
+let poster = background;
+
+const isThumbCdn = poster?.includes('thumb-cdn77.xvideos-cdn.com');
+
+// only upgrade OLD thumbs format
+if (poster && !isThumbCdn) {
+  poster = poster
+    .replace('thumbs169', 'thumbs169l')
+    .replace('thumbs169lll', 'thumbs169l')
+    .replace('/thumbs/', '/thumbs169l/');
+}
 
     const genres =
       metaMap['keywords'] ?
