@@ -82,19 +82,28 @@ class XvideosProvider extends Provider {
 
       const href = link.attr('href');
       const title = link.attr('title');
-      const thumb =
+      let thumb =
   img.attr('data-thumb_url') ||
   img.attr('data-thumb') ||
   img.attr('data-src') ||
   img.attr('data-original') ||
   img.attr('src');
 
+// ✅ FIX: normalize & upgrade quality
+if (thumb) {
+  thumb = thumb
+    .replace(/_t\.jpg/, '_169.jpg')  // best format
+    .replace(/thumbs\d*\./, 'thumbs.'); // normalize domain if needed
+}
+if (!thumb) {
+  thumb = $div.find('img').attr('srcset')?.split(' ')[0];
+}
+
       if (href) {
         const id = new URL(href, this.baseUrl).href;
 
         metadatas.push(
           new meta.MetaPreview(
-            id.replace('/THUMBNUM', ''),
             Provider.TYPE,
             title,
             thumb
