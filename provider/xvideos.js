@@ -161,83 +161,143 @@ if (!safeThumb) {
     return this.parseVideoPage({ id: args.id, html }).metaResponse;  
   }  
   
-  parseVideoPage({ id, html }) {  
-  
-    const $ = load(html);  
-  
-    const links = [];  
-    $('div.video-tags > a').each((i, e) => {  
-      const $tag = $(e);  
-  
-      links.push(  
-        new meta.MetaLink(  
-          $tag.text(),  
-          'Genre',  
-          this.baseUrl + $tag.attr('href')  
-        )  
-      );  
-    });  
-  
-    const regexVideoHLS = /html5player\.setVideoHLS\(['"]([^'"]+)['"]\)/;  
-    const regexVideoHigh = /html5player\.setVideoUrlHigh\(['"]([^'"]+)['"]\)/;  
-    const regexVideoLow = /html5player\.setVideoUrlLow\(['"]([^'"]+)['"]\)/;  
-    const regexThumbnail = /html5player\.setThumbUrl169\(['"]([^'"]+)['"]\)/;  
-  
-    const extract = (regex) => {  
-      const m = regex.exec(html);  
-      return m ? m[1].replace(/\\\//g, '/') : '';  
-    };  
-  
-    let videoPageUrl =  
-      extract(regexVideoHLS) ||  
-      extract(regexVideoHigh) ||  
-      extract(regexVideoLow);  
-  
-   // ✅ FIRST build metaMap  
-const metaMap = {};  
-$('meta').each((i, e) => {  
-  const attribs = e.attribs;  
-  metaMap[attribs.name || attribs.property] = attribs.content;  
-});  
-  
-// ✅ THEN extract thumbnail  
-let background = extract(regexThumbnail);  
-  
-// ✅ fallback if regex fails  
-if (!background) {  
-  background = metaMap['og:image'];  
+  parseVideoPage({ id, html }) {
+
+  const $ = load(html);
+
+  /* =========================
+     TAGS / LINKS
+  ========================= */
+  const links = [];
+  $('div.video-tags > a').each((i, e) => {
+    const $tag = $(e);
+
+    links.push(
+      new meta.MetaLink(
+        $tag.text(),
+        'Genre',
+        this.baseUrl + $tag.attr('href')
+      )
+    );
+  });
+
+  /* =========================
+     REGEX EXTRACTORS
+  ========================= */
+  const extract = (regex) => {
+    const m = regex.exec(html);
+    return m ? m[1].replace(/\\\//g, '/') : '';
+  };
+
+  const regexVideoHLS = /html5player\.setVideoHLS\(['"]([^'"]+)['"]\)/;
+  const regexVideoHigh = /html5player\.setVideoUrlHigh\(['"]([^'"]+)['"]\)/;
+  const regexVideoLow = /html5player\.setVideoUrlLow\(['"]([^'"]+)['"]\)/;
+
+  const regexThumb169 = /html5player\.setThumbUrl169\(['"]([^'"]+)['"]\)/;
+  const regexThumb = /html5player\.setThumbUrl\(['"]([^'"]+)['"]\)/;
+
+  // 🔥 CDN / AVIF fallback (your missing case)
+  const regexThumbCdn = /https:\/\/thumb-cdn\d+\.xvideos-cdn\.com\/[^'"]+xv_\d+_p\.avif/;
+
+  // 🔥 slide preview fallback
+  const regexThumbSlide = /https:\/\/thumb(?:-cdn\d+)?\.xvideos-cdn\.com\/[^'"]+xv_\d+_t\.jpg/;
+
+  /* =========================
+     VIDEO URL
+  ========================= */
+  let videoPageUrl =
+    extract(regexVideoHLS) ||
+    extract(regexVideoHigh) ||
+    extract(regexVideoLow);
+
+  /* =========================
+     META TAGS
+  ========================= */
+  const metaMap = {};
+  $('meta').each((i, e) => {
+    const attribs = e.attribs;
+    metaMap[attribs.name || attribs.property] = attribs.content;
+  });
+
+  /* =========================
+     BACKGROUND (LOW PRIORITY)
+  ========================= */
+  let background =
+    extract(regexThumb169) ||
+    extract(regexThumb) ||
+    metaMap['og:image'] ||
+    null;
+
+  /* =========================
+     POSTER (HIGH PRIORITY)
+  ========================= */
+  let poster = null;
+
+  // 1️⃣ upgrade known thumbs169 → large
+  if (background && background.includes('thumbs169')) {
+    poster = background.replace('thumbs169', 'thumbs169l');
+  }
+
+  // 2️⃣ use background if already good
+  if (!poster && background) {
+    poster = background;
+  }
+
+  // 3️⃣ 🔥 AVIF CDN (YOUR MAIN FIX)
+  if (!poster) {
+    const match = html.match(regexThumbCdn);
+    if (match) {
+      poster = match[0];
+
+      // optional quality boost
+      poster = poster.replace(/xv_\d+_p\.avif/, 'xv_25_p.avif');
+    }
+  }
+
+  // 4️⃣ slide preview fallback (last resort)
+  if (!poster) {
+    const match = html.match(regexThumbSlide);
+    if (match) {
+      poster = match[0];
+    }
+  }
+
+  // 5️⃣ final sanity cleanup
+  if (poster && poster.startsWith('//')) {
+    poster = 'https:' + poster;
+  }
+
+  /* =========================
+     GENRES
+  ========================= */
+  const genres =
+    metaMap['keywords']
+      ? metaMap['keywords'].split(',').map(g => g.trim())
+      : [];
+
+  /* =========================
+     META RESPONSE
+  ========================= */
+  const metaResponse = new meta.MetaResponse(
+    id,
+    Provider.TYPE,
+    metaMap['og:title'] || 'XVideos Video',
+    {
+      links,
+      description: metaMap['description'],
+      background,
+      poster,
+      genres
+    }
+  );
+
+  logger.debug({ videoPageUrl, poster }, 'XVideos FINAL extraction');
+
+  return {
+    metaResponse,
+    videoPageUrl
+  };
 }  
-  
-// ✅ poster (higher quality if possible)  
-const poster = background  
-  ? background.replace('thumbs169', 'thumbs169l')  
-  : null;  
-  
-    const genres =  
-      metaMap['keywords'] ?  
-      metaMap['keywords'].split(',').map(g => g.trim()) :  
-      [];  
-  
-    const metaResponse = new meta.MetaResponse(  
-  id,  
-  Provider.TYPE,  
-  metaMap['og:title'] || 'XVideos Video',  
-  {  
-    links,  
-    description: metaMap['description'],  
-    background,  
-    poster, // 🔥 ADD THIS LINE  
-    genres  
-  }  
-);  
-  
-    logger.debug({ videoPageUrl }, 'XVideos extracted video URL');  
-  
-    return {  
-      metaResponse,  
-      videoPageUrl  
-    };  
-  }  
   
   async processStreams({ id }) {  
   
