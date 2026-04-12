@@ -94,9 +94,6 @@ $('div.thumb-block').each((index, element) => {
 
 if (!href || !href.startsWith('/video')) return;
 
-// optional cleaner filter
-if (href.includes('.')) return;
-
 let id = new URL(href, this.baseUrl).href.split('?')[0];
   const title = link.attr('title') || 'XVideos Video';
 
