@@ -91,6 +91,14 @@ $('div.thumb-block').each((index, element) => {
   const img = $div.find('img').first();
 
   const href = link.attr('href');
+
+if (
+  !href ||
+  !href.startsWith('/video') ||
+  !/^\/video\d+/.test(href)
+) return;
+
+let id = this.baseUrl + href.split('?')[0];
   const title = link.attr('title') || 'XVideos Video';
 
   const thumb =
@@ -99,8 +107,6 @@ $('div.thumb-block').each((index, element) => {
     img.attr('data-src') ||
     img.attr('data-original') ||
     img.attr('src');
-
-  if (!href) return;
 
   let id = new URL(href, this.baseUrl).href;
 
