@@ -90,7 +90,7 @@ $('div.thumb-block').each((index, element) => {
   const img = $div.find('img').first();
 
   const href = link.attr('href');
-  const title = link.attr('title');
+  const title = link.attr('title') || 'XVideos Video';
 
   const thumb =
     img.attr('data-thumb_url') ||
@@ -105,8 +105,9 @@ $('div.thumb-block').each((index, element) => {
 
   // 🔥 STRONG NORMALIZATION
   id = id
-    .replace(/\/THUMBNUM.*/, '')
-    .replace(/\/+$/, '');
+  .split('?')[0]              // 🔥 IMPORTANT
+  .replace(/\/THUMBNUM.*/, '')
+  .replace(/\/+$/, '');
 
   // 🔥 DEDUPE
   if (seen.has(id)) return;
@@ -118,18 +119,22 @@ if (fixedThumb && fixedThumb.startsWith('//')) {
   fixedThumb = 'https:' + fixedThumb;
 }
 
-const safeThumb =
+let safeThumb =
   fixedThumb && !fixedThumb.includes('lightbox-blank')
     ? fixedThumb
-    : 'https://via.placeholder.com/320x180?text=No+Preview';
+    : null;
 
-if (!safeThumb || safeThumb.includes('lightbox-blank')) {
+if (!safeThumb) {
   const htmlBlock = $div.html();
   const match = htmlBlock.match(/thumb_url":"(https:[^"]+)"/);
 
   if (match) {
     safeThumb = match[1].replace(/\\\//g, '/');
   }
+}
+
+if (!safeThumb) {
+  safeThumb = 'https://via.placeholder.com/320x180?text=No+Preview';
 }
 
 if (!thumb) {
