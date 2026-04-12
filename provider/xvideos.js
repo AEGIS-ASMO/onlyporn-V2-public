@@ -178,7 +178,9 @@ const hasVideo =
 const isBroken =
   !hasVideoSources &&
   !jsonContentUrl &&
-  !html.includes('html5player'); {
+  !html.includes('html5player');
+
+if (isBroken) {
   logger.warn('Invalid video page (real failure)');
 
   return {
@@ -190,7 +192,7 @@ const isBroken =
         links: [],
         description: '',
         background: null,
-        poster: 'https://thumb-cdn77.xvideos-cdn.com/default.jpg',
+        poster: DEFAULT_POSTER,
         genres: []
       }
     ),
