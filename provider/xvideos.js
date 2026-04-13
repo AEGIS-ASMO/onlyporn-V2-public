@@ -277,10 +277,7 @@ poster = normalizeUrl(poster);
 
 // 🔥 SMART FORMAT FALLBACK (AVIF → JPG)
 if (poster?.endsWith('.avif')) {
-  const jpg = poster.replace('.avif', '.jpg');
-
-  // send BOTH → client can pick what works
-  poster = `${poster}|${jpg}`;
+  poster = poster.replace('.avif', '.jpg');
 }
 
 // ✅ DO NOT force jpg — avif is valid and preferred
