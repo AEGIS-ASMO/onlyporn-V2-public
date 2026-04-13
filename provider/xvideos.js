@@ -125,10 +125,6 @@ id = id
 
 thumb = normalizeUrl(thumb);
 
-// 🔥 ALWAYS upgrade to high quality like background
-if (thumb) {
-  thumb = thumb.replace('_t.', '_p.');
-}
 
 // fallback
 if (!thumb || thumb.includes('lightbox-blank')) {
@@ -276,11 +272,12 @@ console.log('thumb:', extract(regexThumb));
 console.log('og:image:', metaMap['og:image']);
 console.log('FINAL background:', background);
 
-  let poster = background || metaMap['og:image'] || DEFAULT_POSTER;
+  let poster =
+  extract(regexThumb169) ||   // high quality (may be avif)
+  extract(regexThumb) ||      // jpg fallback
+  metaMap['og:image'] ||      // safe jpg
+  DEFAULT_POSTER;
 
-if (poster?.endsWith('.avif')) {
-  poster = poster.replace('.avif', '.jpg');
-}
 console.log('--- POSTER DEBUG ---');
 console.log('poster before normalize:', poster);
 
