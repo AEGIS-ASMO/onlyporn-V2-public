@@ -118,13 +118,19 @@ id = id
     const img = parent.find('img').first();
 
     let thumb =
-      img.attr('data-thumb_url') ||
-      img.attr('data-thumb') ||
-      img.attr('data-src') ||
-      img.attr('src');
+  img.attr('data-thumb_url') ||
+  img.attr('data-thumb') ||
+  img.attr('data-src') ||
+  img.attr('src');
 
-    thumb = normalizeUrl(thumb);
+thumb = normalizeUrl(thumb);
 
+// 🔥 ALWAYS upgrade to high quality like background
+if (thumb) {
+  thumb = thumb.replace('_t.', '_p.');
+}
+
+// fallback
 if (!thumb || thumb.includes('lightbox-blank')) {
   thumb = DEFAULT_POSTER;
 }
