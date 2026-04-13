@@ -12,13 +12,19 @@ const cleanTitle = (title = '') =>
     .replace(/^xvideos\s*/i, '')  
     .trim();  
   
-const normalizeUrl = (url) => {  
-  if (!url || typeof url !== 'string') return undefined;  
+const normalizeUrl = (url) => {
+  if (!url || typeof url !== 'string') return undefined;
+
+  return url
+    .replace(/^\/\//, 'https://')
+
+    // unify ALL thumb CDNs
+    .replace(/thumbs?-cdn\d+\.xvideos-cdn\.com/, 'thumb-cdn77.xvideos-cdn.com')
+    .replace(/thumbs-gcore\.xvideos-cdn\.com/, 'thumb-cdn77.xvideos-cdn.com')
+    .replace(/thumbs\d*\.xvideos-cdn\.com/, 'thumb-cdn77.xvideos-cdn.com');
+};
+
   
-  return url  
-    .replace(/^\/\//, 'https://')  
-    .replace(/thumb-cdn\d+/, 'thumb-cdn77'); // ✅ only normalize CDN  
-};   
   
 /* =========================    
    🔥 ADDED CACHE    
@@ -284,7 +290,11 @@ console.log('--- POSTER DEBUG ---');
 console.log('poster before normalize:', poster);  
   
 poster = normalizeUrl(poster);  
-console.log('FINAL poster:', poster);  
+console.log('FINAL poster:', poster); 
+
+if (poster && !poster.includes('thumb-cdn77')) {
+  poster = poster.replace(/https:\/\/[^/]+/, 'https://thumb-cdn77.xvideos-cdn.com');
+}  
   
 if (!poster || !poster.startsWith('http')) {  
   poster = DEFAULT_POSTER;  
