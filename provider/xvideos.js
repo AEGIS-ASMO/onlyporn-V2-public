@@ -275,7 +275,7 @@ if (isBroken) {
 ========================= */
 
 const pickFirst = (...values) =>
-  values.find(v => v && typeof v === 'string' && v.startsWith('http'));
+  values.find(v => v && typeof v === 'string');
 
 let rawPoster = pickFirst(
   metaMap['og:image'],
@@ -286,9 +286,8 @@ let rawPoster = pickFirst(
 );
 
 if (!rawPoster) rawPoster = DEFAULT_POSTER;  
-console.log('RAW POSTER:', poster);  
+console.log('RAW POSTER:', rawPoster);
 console.log('OG IMAGE:', metaMap['og:image']);  
-console.log('CDN POSTER:', poster);  
 
 /* =========================
    🔧 NORMALIZATION PIPELINE
