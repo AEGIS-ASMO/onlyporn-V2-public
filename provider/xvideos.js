@@ -125,6 +125,11 @@ id = id
 
     thumb = normalizeUrl(thumb);
 
+// 🔥 upgrade catalog thumbnails too
+if (thumb?.includes('_t.')) {
+  thumb = thumb.replace('_t.', '_p.');
+}
+
 if (!thumb || thumb.includes('lightbox-blank')) {
   thumb = DEFAULT_POSTER;
 }
@@ -265,36 +270,70 @@ if (isBroken) {
     metaMap['og:image'] ||
     null;
 
-  let poster =
-  metaMap['og:image'] ||
-  extract(regexThumb169) ||
-  extract(regexThumb) ||
-  html.match(/https:\/\/[^"']+xv_\d+_[tp]\.(jpg|avif)/)?.[0] ||
-  DEFAULT_POSTER;  
+  /* =========================
+   🔥 BULLETPROOF POSTER PICK
+========================= */
+
+const pickFirst = (...values) =>
+  values.find(v => v && typeof v === 'string' && v.startsWith('http'));
+
+let rawPoster = pickFirst(
+  metaMap['og:image'],
+  extract(regexThumb169),
+  extract(regexThumb),
+  html.match(/https:\/\/[^"']+xv_\d+_[tp]\.(jpg|avif)/)?.[0],
+  html.match(/https:\/\/[^"']+xvideos-cdn\.com\/[^"']+/)?.[0]
+);
+
+if (!rawPoster) rawPoster = DEFAULT_POSTER;  
 console.log('RAW POSTER:', poster);  
 console.log('OG IMAGE:', metaMap['og:image']);  
 console.log('CDN POSTER:', poster);  
 
-poster = normalizeUrl(poster);
-
 /* =========================
-   🔥 CRITICAL FIXES
+   🔧 NORMALIZATION PIPELINE
 ========================= */
 
-// ✅ Always upgrade thumbnail → poster
+let poster = normalizeUrl(rawPoster);
+
+// protocol fix
+if (poster?.startsWith('//')) {
+  poster = 'https:' + poster;
+}
+
+// unify ALL CDNs → stable
+poster = poster?.replace(
+  /thumbs?-gcore\.xvideos-cdn\.com|thumb-cdn\d+\.xvideos-cdn\.com/,
+  'thumb-cdn77.xvideos-cdn.com'
+);
+
+// ALWAYS upgrade thumbnail → poster
 if (poster?.includes('_t.')) {
   poster = poster.replace('_t.', '_p.');
 }
 
-// ✅ unify CDN (important for stability)
-poster = poster
-  ?.replace(/thumbs?-gcore\.xvideos-cdn\.com/, 'thumb-cdn77.xvideos-cdn.com');
+// AVIF → JPG (important for players)
+if (poster?.endsWith('.avif')) {
+  poster = poster.replace('.avif', '.jpg');
+}
 
-// ✅ fallback safety
+// remove query params
+poster = poster?.split('?')[0];
+
+// final safety
 if (
   !poster ||
   typeof poster !== 'string' ||
-  !poster.startsWith('http')
+  !poster.startsWith('http') ||
+  poster.includes('undefined')
+) {
+  poster = DEFAULT_POSTER;
+}
+
+// avoid fake/blank images
+if (
+  poster.includes('lightbox') ||
+  poster.includes('blank')
 ) {
   poster = DEFAULT_POSTER;
 }
