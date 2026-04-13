@@ -26,7 +26,9 @@ const normalizeUrl = (url) => {
 const htmlCache = new Map();  
   
 const inFlight = new Map(); // ✅ FIX (missing before)  
-const HTML_TTL = 1000 * 60 * 5; // 5 min  
+const HTML_TTL = 1000 * 60 * 5; // 5 min 
+
+const globalSeen = new Set();
   
 class XvideosProvider extends Provider {  
   
@@ -98,21 +100,17 @@ if (htmlCache.size > 100) {
    getCatalogMetas(html) {
   const $ = load(html);
   const metadatas = [];
-  const seen = new Set();
+  
 
   $('div.thumb-block a').each((_, el) => {
     const href = $(el).attr('href');
     if (!href || !href.startsWith('/video')) return;
 
-    let id = new URL(href, this.baseUrl).href;
+    const idMatch = href.match(/\/video\.[^/]+\/\d+/);
+const id = idMatch ? idMatch[0] : href;
 
-id = id
-  .split('?')[0]
-  .replace(/\/THUMBNUM.*/, '')
-  .replace(/\/$/, '');
-
-    if (seen.has(id)) return;
-    seen.add(id);
+    if (globalSeen.has(id)) return;
+globalSeen.add(id);
 
     const parent = $(el).closest('div.thumb-block');
     const img = parent.find('img').first();
