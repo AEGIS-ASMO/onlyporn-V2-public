@@ -18,7 +18,7 @@ const normalizeUrl = (url) => {
   return url
     .replace(/^\/\//, 'https://')
     .replace(/thumb-cdn\d+/, 'thumb-cdn77')
-    .replace(/\.avif/g, '.jpg');
+    
 }; 
   
 /* =========================  
@@ -275,6 +275,14 @@ if (isBroken) {
   DEFAULT_POSTER;
 
 poster = normalizeUrl(poster);
+
+// 🔥 smart fallback ONLY if needed
+if (poster?.endsWith('.avif')) {
+  const jpgVersion = poster.replace('.avif', '.jpg');
+
+  // don't blindly replace — keep avif FIRST
+  poster = poster + '|' + jpgVersion;
+}
 
 if (!poster || typeof poster !== 'string' || poster.includes('undefined')) {
   poster = DEFAULT_POSTER;
