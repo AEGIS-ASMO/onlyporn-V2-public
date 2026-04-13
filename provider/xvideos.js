@@ -283,7 +283,12 @@ console.log('CDN POSTER:', poster);
 
 poster = normalizeUrl(poster);
 
-// 🔥 SMART FORMAT FALLBACK (AVIF → JPG)
+// 🔥 upgrade thumbnail → poster (CRITICAL FIX)
+if (poster?.includes('_t.')) {
+  poster = poster.replace('_t.', '_p.');
+}
+
+// avif fallback
 if (poster?.endsWith('.avif')) {
   poster = poster.replace('.avif', '.jpg');
 }
