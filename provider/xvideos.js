@@ -274,11 +274,11 @@ console.log('FINAL background:', background);
 
   // ✅ POSTER (JPG FIRST - STREMIO SAFE)
 let poster =
-  extract(regexThumb) ||          // 🥇 main JPG
-  metaMap['og:image'] ||          // 🥈 OG image
-  extract(regexThumbSlide) ||     // 🥉 slide preview (VERY IMPORTANT)
-  extract(regexThumb169) ||       // last resort (avif)
-  null;
+  metaMap['og:image'] ||        // 🥇 MOST RELIABLE
+  extract(regexThumbSlide) ||   // 🥈 good fallback
+  extract(regexThumb) ||        // 🥉 sometimes bad
+  extract(regexThumb169) ||     // last resort
+  DEFAULT_POSTER;
 
 console.log('--- POSTER DEBUG ---');
 console.log('poster before normalize:', poster);
@@ -287,7 +287,7 @@ poster = normalizeUrl(poster);
 console.log('FINAL poster:', poster);
 
 if (!poster || !poster.startsWith('http')) {
-  poster = null;
+  poster = DEFAULT_POSTER;
 }
 
   /* =========================
