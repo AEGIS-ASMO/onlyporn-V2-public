@@ -236,10 +236,10 @@ if (isBroken) {
   const regexThumb = /html5player\.setThumbUrl\(['"]([^'"]+)['"]\)/;
 
   // 🔥 CDN / AVIF fallback (your missing case)
-  const regexThumbCdn = /https:\/\/thumb-cdn\d+\.xvideos-cdn\.com\/[^'"]+xv_\d+_p\.avif/;
+  const regexThumbCdn = /(https:\/\/thumb-cdn\d+\.xvideos-cdn\.com\/[^'"]+xv_\d+_p\.avif)/;
 
   // 🔥 slide preview fallback
-  const regexThumbSlide = /https:\/\/thumb(?:-cdn\d+)?\.xvideos-cdn\.com\/[^'"]+xv_\d+_t\.jpg/;
+  const regexThumbSlide = /(https:\/\/thumb(?:-cdn\d+)?\.xvideos-cdn\.com\/[^'"]+xv_\d+_t\.jpg)/;
 
   /* =========================
      VIDEO URL
@@ -274,10 +274,11 @@ console.log('FINAL background:', background);
 
   // ✅ POSTER (JPG FIRST - STREMIO SAFE)
 let poster =
-  extract(regexThumb) ||      // 🥇 JPG (always works)
-  metaMap['og:image'] ||      // 🥈 JPG fallback
-  extract(regexThumb169) ||   // 🥉 AVIF (last resort)
-  DEFAULT_POSTER;
+  extract(regexThumb) ||          // 🥇 main JPG
+  metaMap['og:image'] ||          // 🥈 OG image
+  extract(regexThumbSlide) ||     // 🥉 slide preview (VERY IMPORTANT)
+  extract(regexThumb169) ||       // last resort (avif)
+  null;
 
 console.log('--- POSTER DEBUG ---');
 console.log('poster before normalize:', poster);
@@ -286,7 +287,7 @@ poster = normalizeUrl(poster);
 console.log('FINAL poster:', poster);
 
 if (!poster || !poster.startsWith('http')) {
-  poster = DEFAULT_POSTER;
+  poster = null;
 }
 
   /* =========================
