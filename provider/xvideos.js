@@ -272,10 +272,11 @@ console.log('thumb:', extract(regexThumb));
 console.log('og:image:', metaMap['og:image']);
 console.log('FINAL background:', background);
 
-  let poster =
-  extract(regexThumb169) ||   // high quality (may be avif)
-  extract(regexThumb) ||      // jpg fallback
-  metaMap['og:image'] ||      // safe jpg
+  // ✅ POSTER (JPG FIRST - STREMIO SAFE)
+let poster =
+  extract(regexThumb) ||      // 🥇 JPG (always works)
+  metaMap['og:image'] ||      // 🥈 JPG fallback
+  extract(regexThumb169) ||   // 🥉 AVIF (last resort)
   DEFAULT_POSTER;
 
 console.log('--- POSTER DEBUG ---');
