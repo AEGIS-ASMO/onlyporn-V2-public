@@ -15,25 +15,9 @@ const cleanTitle = (title = '') =>
 const normalizeUrl = (url) => {
   if (!url || typeof url !== 'string') return undefined;
 
-  url = url.replace(/^\/\//, 'https://');
-
-  // normalize CDN (safe)
-  url = url.replace(/thumb-cdn\d+/, 'thumb-cdn77');
-
-  // ❗ ONLY convert avif → jpg IF jpg version exists pattern-wise
-  if (url.endsWith('.avif')) {
-    const jpgCandidate = url.replace('.avif', '.jpg');
-
-    // heuristic: ONLY convert if it's a poster (_p), NOT thumbnail (_t)
-    if (url.includes('_p.')) {
-      return jpgCandidate;
-    }
-
-    // otherwise KEEP avif (important fix)
-    return url;
-  }
-
-  return url;
+  return url
+    .replace(/^\/\//, 'https://')
+    .replace(/thumb-cdn\d+/, 'thumb-cdn77'); // ✅ only normalize CDN
 }; 
   
 /* =========================  
@@ -291,15 +275,15 @@ console.log('RAW POSTER:', poster);
 
 poster = normalizeUrl(poster);
 
-// 🔥 smart fallback ONLY if needed
-if (poster?.endsWith('.avif')) {
-  const jpgVersion = poster.replace('.avif', '.jpg');
+// ✅ DO NOT force jpg — avif is valid and preferred
+// ONLY fallback if something is clearly broken
 
-  // don't blindly replace — keep avif FIRST
-  poster = poster + '|' + jpgVersion;
-}
-
-if (!poster || typeof poster !== 'string' || poster.includes('undefined')) {
+if (
+  !poster ||
+  typeof poster !== 'string' ||
+  poster.includes('undefined') ||
+  !poster.startsWith('http')
+) {
   poster = DEFAULT_POSTER;
 }
 
