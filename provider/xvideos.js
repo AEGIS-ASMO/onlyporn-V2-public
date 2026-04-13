@@ -264,10 +264,18 @@ if (isBroken) {
     extract(regexThumb) ||
     metaMap['og:image'] ||
     null;
+console.log('--- BACKGROUND DEBUG ---');
+console.log('thumb169:', extract(regexThumb169));
+console.log('thumb:', extract(regexThumb));
+console.log('og:image:', metaMap['og:image']);
+console.log('FINAL background:', background);
 
   let poster = background || metaMap['og:image'] || DEFAULT_POSTER;
+console.log('--- POSTER DEBUG ---');
+console.log('poster before normalize:', poster);
 
 poster = normalizeUrl(poster);
+console.log('FINAL poster:', poster);
 
 if (!poster || !poster.startsWith('http')) {
   poster = DEFAULT_POSTER;
