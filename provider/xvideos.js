@@ -270,11 +270,27 @@ if (isBroken) {
   extract(regexThumb169) ||
   extract(regexThumb) ||
   html.match(/https:\/\/[^"']+xv_\d+_[tp]\.(jpg|avif)/)?.[0] ||
-  DEFAULT_POSTER;
+  DEFAULT_POSTER;  
+console.log('RAW POSTER:', poster);  
+console.log('OG IMAGE:', metaMap['og:image']);  
+console.log('CDN POSTER:', poster);  
 
 poster = normalizeUrl(poster);
 
-// ✅ ONLY validate — NEVER mutate
+/* =========================
+   🔥 CRITICAL FIXES
+========================= */
+
+// ✅ Always upgrade thumbnail → poster
+if (poster?.includes('_t.')) {
+  poster = poster.replace('_t.', '_p.');
+}
+
+// ✅ unify CDN (important for stability)
+poster = poster
+  ?.replace(/thumbs?-gcore\.xvideos-cdn\.com/, 'thumb-cdn77.xvideos-cdn.com');
+
+// ✅ fallback safety
 if (
   !poster ||
   typeof poster !== 'string' ||
