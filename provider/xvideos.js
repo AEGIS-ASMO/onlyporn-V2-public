@@ -271,6 +271,10 @@ console.log('og:image:', metaMap['og:image']);
 console.log('FINAL background:', background);
 
   let poster = background || metaMap['og:image'] || DEFAULT_POSTER;
+
+if (poster?.endsWith('.avif')) {
+  poster = poster.replace('.avif', '.jpg');
+}
 console.log('--- POSTER DEBUG ---');
 console.log('poster before normalize:', poster);
 
