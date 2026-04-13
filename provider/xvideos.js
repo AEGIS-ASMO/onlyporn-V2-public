@@ -266,48 +266,18 @@ if (isBroken) {
     null;
 
   let poster =
-  // 🥇 MOST COMPATIBLE (CDN-safe)
   metaMap['og:image'] ||
-
-  // 🥈 player thumbs
   extract(regexThumb169) ||
   extract(regexThumb) ||
-
-  // 🥉 fallback scraping
-  html.match(/thumbs?[-\w]*\.xvideos-cdn\.com[^"']+xv_\d+_[tp]\.(jpg|avif)/)?.[0] ||
-
+  html.match(/https:\/\/[^"']+xv_\d+_[tp]\.(jpg|avif)/)?.[0] ||
   DEFAULT_POSTER;
-console.log('RAW POSTER:', poster);
-console.log('OG IMAGE:', metaMap['og:image']);
-console.log('CDN POSTER:', poster);
 
 poster = normalizeUrl(poster);
 
-// 🔥 convert thumb CDN → public CDN
-if (poster.includes('thumb-cdn')) {
-  poster = poster.replace(
-    /thumb-cdn\d+\.xvideos-cdn\.com/,
-    'i-cdn77.xvideos-cdn.com'
-  );
-}
-
-// 🔥 upgrade thumbnail → poster (CRITICAL FIX)
-if (poster?.includes('_t.')) {
-  poster = poster.replace('_t.', '_p.');
-}
-
-// avif fallback
-if (poster?.endsWith('.avif')) {
-  poster = poster.replace('.avif', '.jpg');
-}
-
-// ✅ DO NOT force jpg — avif is valid and preferred
-// ONLY fallback if something is clearly broken
-
+// ✅ ONLY validate — NEVER mutate
 if (
   !poster ||
   typeof poster !== 'string' ||
-  poster.includes('undefined') ||
   !poster.startsWith('http')
 ) {
   poster = DEFAULT_POSTER;
