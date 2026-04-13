@@ -1,404 +1,411 @@
-const { load } = require('cheerio');  
-const logger = require('../logger');  
-const { meta } = require('../model');  
-const Provider = require('./provider');
-
-const DEFAULT_POSTER =
-  'https://thumb-cdn77.xvideos-cdn.com/default.jpg';
-
-const cleanTitle = (title = '') =>
-  title
-    .replace(/^xvideos\s*video\s*/i, '')
-    .replace(/^xvideos\s*/i, '')
-    .trim();
-
-const normalizeUrl = (url) => {
-  if (!url || typeof url !== 'string') return undefined;
-
-  return url
-    .replace(/^\/\//, 'https://')
-    .replace(/thumb-cdn\d+/, 'thumb-cdn77'); // ✅ only normalize CDN
-}; 
+const { load } = require('cheerio');    
+const logger = require('../logger');    
+const { meta } = require('../model');    
+const Provider = require('./provider');  
   
-/* =========================  
-   🔥 ADDED CACHE  
-========================= */  
-const htmlCache = new Map();  
+const DEFAULT_POSTER =  
+  'https://thumb-cdn77.xvideos-cdn.com/default.jpg';  
   
-const inFlight = new Map(); // ✅ FIX (missing before)  
-const HTML_TTL = 1000 * 60 * 5; // 5 min 
-
+const cleanTitle = (title = '') =>  
+  title  
+    .replace(/^xvideos\s*video\s*/i, '')  
+    .replace(/^xvideos\s*/i, '')  
+    .trim();  
   
-class XvideosProvider extends Provider {  
+const normalizeUrl = (url) => {  
+  if (!url || typeof url !== 'string') return undefined;  
   
-  constructor() {  
-    super('https://www.xvideos.com', 'xvideos', 50);  
-  }  
+  return url  
+    .replace(/^\/\//, 'https://')  
+    .replace(/thumb-cdn\d+/, 'thumb-cdn77'); // ✅ only normalize CDN  
+};   
   
-  static create() {  
-    return new XvideosProvider();  
-  }  
+/* =========================    
+   🔥 ADDED CACHE    
+========================= */    
+const htmlCache = new Map();    
   
-  async fetchHtml(url) {  
+const inFlight = new Map(); // ✅ FIX (missing before)    
+const HTML_TTL = 1000 * 60 * 5; // 5 min    
   
-    const cached = htmlCache.get(url);  
-    if (cached && (Date.now() - cached.time < HTML_TTL)) {  
-      return cached.data;  
-    }  
+class XvideosProvider extends Provider {    
   
-    if (inFlight.has(url)) {  
-      return inFlight.get(url);  
-    }  
-console.info('fetching url', url);  
+  constructor() {    
+    super('https://www.xvideos.com', 'xvideos', 50);    
+  }    
   
-    const promise = (async () => {  
-  try {  
+  static create() {    
+    return new XvideosProvider();    
+  }    
+  
+  async fetchHtml(url) {    
+  
+    const cached = htmlCache.get(url);    
+    if (cached && (Date.now() - cached.time < HTML_TTL)) {    
+      return cached.data;    
+    }    
+  
+    if (inFlight.has(url)) {    
+      return inFlight.get(url);    
+    }    
+console.info('fetching url', url);    
+  
+    const promise = (async () => {    
+  try {    
   
   
-    const html = await super.fetchHtml(url);  
+    const html = await super.fetchHtml(url);    
   
-    htmlCache.set(url, { data: html, time: Date.now() });  
-if (htmlCache.size > 100) {  
-  const firstKey = htmlCache.keys().next().value;  
-  htmlCache.delete(firstKey);  
-}  
-    return html;  
-  } finally {  
-    inFlight.delete(url);  
-  }  
-})();  
+    htmlCache.set(url, { data: html, time: Date.now() });    
+if (htmlCache.size > 100) {    
+  const firstKey = htmlCache.keys().next().value;    
+  htmlCache.delete(firstKey);    
+}    
+    return html;    
+  } finally {    
+    inFlight.delete(url);    
+  }    
+})();    
   
-    inFlight.set(url, promise);  
+    inFlight.set(url, promise);    
   
-    return promise;  
-  }  
+    return promise;    
+  }    
   
-  getInitialUrl() {  
-    return this.baseUrl;  
-  }  
+  getInitialUrl() {    
+    return this.baseUrl;    
+  }    
   
-  handleSearch({ extra: { search: keyword } }) {  
-    return `${this.baseUrl}/?k=${encodeURIComponent(keyword)}`;  
-  }  
+  handleSearch({ extra: { search: keyword } }) {    
+    return `${this.baseUrl}/?k=${encodeURIComponent(keyword)}`;    
+  }    
   
-  handleGenre(args) {  
-    return this.handleSearch({ ...args, extra: { search: args.extra.genre } });  
-  }  
+  handleGenre(args) {    
+    return this.handleSearch({ ...args, extra: { search: args.extra.genre } });    
+  }    
   
-  handlePagination(url, { extra: { skip, search } }) {  
+  handlePagination(url, { extra: { skip, search } }) {    
   
-    const prefix = url.includes('?') ? '&' : '?';  
+    const prefix = url.includes('?') ? '&' : '?';    
   
-    if (search) {  
-      return `${url}${prefix}p=${Math.floor(skip / 25)}`;  
-    }  
+    if (search) {    
+      return `${url}${prefix}p=${Math.floor(skip / 25)}`;    
+    }    
   
-    return `${url}${prefix}p=${this.page(skip)}`;  
-  }  
+    return `${url}${prefix}p=${this.page(skip)}`;    
+  }    
   
-   getCatalogMetas(html) {
-  const $ = load(html);
-  const metadatas = [];
-  const seen = new Set();
-
-  $('div.thumb-block a').each((_, el) => {
-    const href = $(el).attr('href');
-    if (!href || !href.startsWith('/video')) return;
-
-    const id = new URL(href, this.baseUrl)
-      .pathname
-      .replace(/\/$/, '');
-
-    // ✅ PROPER DEDUPE
-    if (seen.has(id)) return;
-    seen.add(id);
-
-    const parent = $(el).closest('div.thumb-block');
-    const img = parent.find('img').first();
-
-    let thumb =
-      img.attr('data-thumb_url') ||
-      img.attr('data-thumb') ||
-      img.attr('data-src') ||
-      img.attr('src');
-
-    thumb = normalizeUrl(thumb);
-
-    if (!thumb || thumb.includes('lightbox-blank')) {
-      thumb = DEFAULT_POSTER;
-    }
-
-    const titleRaw =
-      $(el).attr('title') ||
-      $(el).find('img').attr('alt') ||
-      parent.find('.thumb-under p > a').attr('title') ||
-      parent.find('.thumb-under p > a').text() ||
-      'Video';
-
-    metadatas.push(
-      new meta.MetaPreview(
-        id,
-        Provider.TYPE,
-        cleanTitle(titleRaw),
-        thumb
-      )
-    );
-  });
-
-  return metadatas;
+   getCatalogMetas(html) {  
+  const $ = load(html);  
+  const metadatas = [];  
+  const seen = new Set();  
+  
+  $('div.thumb-block a').each((_, el) => {  
+    const href = $(el).attr('href');  
+    if (!href || !href.startsWith('/video')) return;  
+  
+    let id = new URL(href, this.baseUrl).href;  
+  
+id = id  
+  .split('?')[0]  
+  .replace(/\/THUMBNUM.*/, '')  
+  .replace(/\/$/, '');  
+  
+    if (seen.has(id)) return;  
+    seen.add(id);  
+  
+    const parent = $(el).closest('div.thumb-block');  
+    const img = parent.find('img').first();  
+  
+    let thumb =  
+  img.attr('data-thumb_url') ||  
+  img.attr('data-thumb') ||  
+  img.attr('data-src') ||  
+  img.attr('src');  
+  
+thumb = normalizeUrl(thumb);  
+  
+  
+// fallback  
+if (!thumb || thumb.includes('lightbox-blank')) {  
+  thumb = DEFAULT_POSTER;  
 }  
   
-  async getMetadata(args) {  
-    const html = await this.fetchHtml(args.id);  
-    return this.parseVideoPage({ id: args.id, html }).metaResponse;  
-  }  
+    let titleRaw =  
+  $(el).attr('title') ||  
+  $(el).find('img').attr('alt') ||  
+  $(el).closest('div.thumb-block')  
+    .find('.thumb-under p > a')  
+    .attr('title') ||  
+  $(el).closest('div.thumb-block')  
+    .find('.thumb-under p > a')  
+    .text() ||  
+  'Video';  
   
-  parseVideoPage({ id, html }) {
-
-  const $ = load(html);
-
-const hasVideoSources =
-  /html5player\.setVideo(HLS|UrlHigh|UrlLow)\(/.test(html);
-
-let jsonContentUrl = null;
-
-try {
-  const json = JSON.parse(
-    $('script[type="application/ld+json"]').first().text()
-  );
-  jsonContentUrl = json?.contentUrl || null;
-} catch (e) {}
-
-const hasVideo =
-  /html5player\.setVideo(HLS|UrlHigh|UrlLow)\(/.test(html);
-
-const isBroken =
-  !hasVideoSources &&
-  !jsonContentUrl &&
-  !html.includes('html5player');
-
-if (isBroken) {
-  logger.warn('Invalid video page (real failure)');
-
-  return {
-    metaResponse: new meta.MetaResponse(
-      id,
-      Provider.TYPE,
-      'Unavailable Video',
-      {
-        links: [],
-        description: '',
-        background: null,
-        poster: DEFAULT_POSTER,
-        genres: []
-      }
-    ),
-    videoPageUrl: null
-  };
-}
-
-  /* =========================
-     TAGS / LINKS
-  ========================= */
-  const links = [];
-  $('div.video-tags > a').each((i, e) => {
-    const $tag = $(e);
-
-    links.push(
-      new meta.MetaLink(
-        $tag.text(),
-        'Genre',
-        this.baseUrl + $tag.attr('href')
-      )
-    );
-  });
-
-  /* =========================
-     REGEX EXTRACTORS
-  ========================= */
-  const extract = (regex) => {
-    const m = regex.exec(html);
-    return m ? m[1].replace(/\\\//g, '/') : '';
-  };
-
-  const regexVideoHLS = /html5player\.setVideoHLS\(['"]([^'"]+)['"]\)/;
-  const regexVideoHigh = /html5player\.setVideoUrlHigh\(['"]([^'"]+)['"]\)/;
-  const regexVideoLow = /html5player\.setVideoUrlLow\(['"]([^'"]+)['"]\)/;
-
-  const regexThumb169 = /html5player\.setThumbUrl169\(['"]([^'"]+)['"]\)/;
-  const regexThumb = /html5player\.setThumbUrl\(['"]([^'"]+)['"]\)/;
-
-  // 🔥 CDN / AVIF fallback (your missing case)
-  const regexThumbCdn = /(https:\/\/thumb-cdn\d+\.xvideos-cdn\.com\/[^'"]+xv_\d+_p\.avif)/;
-
-  // 🔥 slide preview fallback
-  const regexThumbSlide = /(https:\/\/thumb(?:-cdn\d+)?\.xvideos-cdn\.com\/[^'"]+xv_\d+_t\.jpg)/;
-
-  /* =========================
-     VIDEO URL
-  ========================= */
-  let videoPageUrl =
-    extract(regexVideoHLS) ||
-    extract(regexVideoHigh) ||
-    extract(regexVideoLow);
-
-  /* =========================
-     META TAGS
-  ========================= */
-  const metaMap = {};
-  $('meta').each((i, e) => {
-    const attribs = e.attribs;
-    metaMap[attribs.name || attribs.property] = attribs.content;
-  });
-
-  /* =========================
-     BACKGROUND (LOW PRIORITY)
-  ========================= */
-  let background =
-    extract(regexThumb169) ||
-    extract(regexThumb) ||
-    metaMap['og:image'] ||
-    null;
-console.log('--- BACKGROUND DEBUG ---');
-console.log('thumb169:', extract(regexThumb169));
-console.log('thumb:', extract(regexThumb));
-console.log('og:image:', metaMap['og:image']);
-console.log('FINAL background:', background);
-
-  // ✅ POSTER (JPG FIRST - STREMIO SAFE)
-let poster =
-  metaMap['og:image'] ||        // 🥇 MOST RELIABLE
-  extract(regexThumbSlide) ||   // 🥈 good fallback
-  extract(regexThumb) ||        // 🥉 sometimes bad
-  extract(regexThumb169) ||     // last resort
-  DEFAULT_POSTER;
-
-console.log('--- POSTER DEBUG ---');
-console.log('poster before normalize:', poster);
-
-poster = normalizeUrl(poster);
-console.log('FINAL poster:', poster);
-
-if (!poster || !poster.startsWith('http')) {
-  poster = DEFAULT_POSTER;
-}
-
-  /* =========================
-     GENRES
-  ========================= */
-  const genres =
-    metaMap['keywords']
-      ? metaMap['keywords'].split(',').map(g => g.trim())
-      : [];
-
-
-  /* =========================
-     META RESPONSE
-  ========================= */
-  const metaResponse = new meta.MetaResponse(
-  id,
-  Provider.TYPE,
-  cleanTitle(metaMap['og:title'] || 'Video'),
-    {
-      links,
-      description: metaMap['description'],
-      background,
-      poster,
-      genres
-    }
-  );
-
-  logger.debug({ videoPageUrl, poster }, 'XVideos FINAL extraction');
-
-  return {
-    metaResponse,
-    videoPageUrl
-  };
-}  
+    metadatas.push(  
+      new meta.MetaPreview(  
+        id,  
+        Provider.TYPE,  
+        cleanTitle(titleRaw),  
+        thumb  
+      )  
+    );  
+  });  
   
-  async processStreams({ id }) {  
+  return metadatas;  
+}    
   
-    const html = await this.fetchHtml(id);  
+  async getMetadata(args) {    
+    const html = await this.fetchHtml(args.id);    
+    return this.parseVideoPage({ id: args.id, html }).metaResponse;    
+  }    
   
-    const metaData = this.parseVideoPage({ id, html });  
+  parseVideoPage({ id, html }) {  
   
-    logger.debug({ videoPageUrl: metaData.videoPageUrl }, 'XVideos stream source');  
+  const $ = load(html);  
   
-    let streamsResponse = await super.getStreams(metaData);  
+const hasVideoSources =  
+  /html5player\.setVideo(HLS|UrlHigh|UrlLow)\(/.test(html);  
   
-    /* =========================  
-       🔥 FIX LOW QUALITY ISSUE  
-    ========================= */  
-    if (streamsResponse?.streams?.length) {  
+let jsonContentUrl = null;  
   
-  streamsResponse.streams = streamsResponse.streams.map(s => {  
-  
-    // ✅ SAFE RESOLUTION FALLBACK  
-    const match = s.url?.match(/(\d{3,4})p/);  
-const resolution =  
-  s.resolution ||  
-  (match ? match[1] + 'p' : null) ||  
-  'unknown';  
-  
-    // ✅ SAFE URL BUILD (DO NOT BREAK PATH)  
-    let finalUrl = s.url;  
-  
-if (!s.url.startsWith('http') && metaData.videoPageUrl) {  
-  const base = metaData.videoPageUrl.substring(  
-    0,  
-    metaData.videoPageUrl.lastIndexOf('/') + 1  
+try {  
+  const json = JSON.parse(  
+    $('script[type="application/ld+json"]').first().text()  
   );  
-  finalUrl = base + s.url;  
-}  
+  jsonContentUrl = json?.contentUrl || null;  
+} catch (e) {}  
   
-    return {  
-      ...s,  
-      url: finalUrl,  
-      name: `XVideos ${resolution}`,  
-      quality: resolution  
-    };  
-  });  
+const hasVideo =  
+  /html5player\.setVideo(HLS|UrlHigh|UrlLow)\(/.test(html);  
   
-  // ✅ SORT PROPERLY  
-  streamsResponse.streams.sort((a, b) => {  
-    const getNum = (r) => parseInt(r) || 0;  
-    return getNum(b.quality) - getNum(a.quality);  
-  });  
+const isBroken =  
+  !hasVideoSources &&  
+  !jsonContentUrl &&  
+  !html.includes('html5player');  
   
-  return streamsResponse;  
-}  
+if (isBroken) {  
+  logger.warn('Invalid video page (real failure)');  
   
-    const $ = load(html);  
-    let streams = [];  
-  
-    try {  
-      const json = JSON.parse(  
-        $('script[type="application/ld+json"]').first().text()  
-      );  
-  
-      if (json && json.contentUrl) {  
-        streams.push({  
-          type: 'movie',  
-          url: json.contentUrl,  
-          name: 'Onlyporn'  
-        });  
+  return {  
+    metaResponse: new meta.MetaResponse(  
+      id,  
+      Provider.TYPE,  
+      'Unavailable Video',  
+      {  
+        links: [],  
+        description: '',  
+        background: null,  
+        poster: DEFAULT_POSTER,  
+        genres: []  
       }  
-  
-    } catch (e) {  
-      logger.warn('ld+json parse failed');  
-    }  
-  
-    return { streams };  
-  }  
-  
-  transformStream(url, stream) {  
-    return {  
-      ...stream,  
-      url: url.includes('hls.m3u8')  
-        ? url.replace('hls.m3u8', '') + stream.url // ✅ ALWAYS build full URL  
-        : url + stream.url  
-    };  
-  }  
+    ),  
+    videoPageUrl: null  
+  };  
 }  
+  
+  /* =========================  
+     TAGS / LINKS  
+  ========================= */  
+  const links = [];  
+  $('div.video-tags > a').each((i, e) => {  
+    const $tag = $(e);  
+  
+    links.push(  
+      new meta.MetaLink(  
+        $tag.text(),  
+        'Genre',  
+        this.baseUrl + $tag.attr('href')  
+      )  
+    );  
+  });  
+  
+  /* =========================  
+     REGEX EXTRACTORS  
+  ========================= */  
+  const extract = (regex) => {  
+    const m = regex.exec(html);  
+    return m ? m[1].replace(/\\\//g, '/') : '';  
+  };  
+  
+  const regexVideoHLS = /html5player\.setVideoHLS\(['"]([^'"]+)['"]\)/;  
+  const regexVideoHigh = /html5player\.setVideoUrlHigh\(['"]([^'"]+)['"]\)/;  
+  const regexVideoLow = /html5player\.setVideoUrlLow\(['"]([^'"]+)['"]\)/;  
+  
+  const regexThumb169 = /html5player\.setThumbUrl169\(['"]([^'"]+)['"]\)/;  
+  const regexThumb = /html5player\.setThumbUrl\(['"]([^'"]+)['"]\)/;  
+  
+  // 🔥 CDN / AVIF fallback (your missing case)  
+  const regexThumbCdn = /(https:\/\/thumb-cdn\d+\.xvideos-cdn\.com\/[^'"]+xv_\d+_p\.avif)/;  
+  
+  // 🔥 slide preview fallback  
+  const regexThumbSlide = /(https:\/\/thumb(?:-cdn\d+)?\.xvideos-cdn\.com\/[^'"]+xv_\d+_t\.jpg)/;  
+  
+  /* =========================  
+     VIDEO URL  
+  ========================= */  
+  let videoPageUrl =  
+    extract(regexVideoHLS) ||  
+    extract(regexVideoHigh) ||  
+    extract(regexVideoLow);  
+  
+  /* =========================  
+     META TAGS  
+  ========================= */  
+  const metaMap = {};  
+  $('meta').each((i, e) => {  
+    const attribs = e.attribs;  
+    metaMap[attribs.name || attribs.property] = attribs.content;  
+  });  
+  
+  /* =========================  
+     BACKGROUND (LOW PRIORITY)  
+  ========================= */  
+  let background =  
+    extract(regexThumb169) ||  
+    extract(regexThumb) ||  
+    metaMap['og:image'] ||  
+    null;  
+console.log('--- BACKGROUND DEBUG ---');  
+console.log('thumb169:', extract(regexThumb169));  
+console.log('thumb:', extract(regexThumb));  
+console.log('og:image:', metaMap['og:image']);  
+console.log('FINAL background:', background);  
+  
+  // ✅ POSTER (JPG FIRST - STREMIO SAFE)  
+let poster =  
+  metaMap['og:image'] ||        // 🥇 MOST RELIABLE  
+  extract(regexThumbSlide) ||   // 🥈 good fallback  
+  extract(regexThumb) ||        // 🥉 sometimes bad  
+  extract(regexThumb169) ||     // last resort  
+  DEFAULT_POSTER;  
+  
+console.log('--- POSTER DEBUG ---');  
+console.log('poster before normalize:', poster);  
+  
+poster = normalizeUrl(poster);  
+console.log('FINAL poster:', poster);  
+  
+if (!poster || !poster.startsWith('http')) {  
+  poster = DEFAULT_POSTER;  
+}  
+  
+  /* =========================  
+     GENRES  
+  ========================= */  
+  const genres =  
+    metaMap['keywords']  
+      ? metaMap['keywords'].split(',').map(g => g.trim())  
+      : [];  
+  
+  
+  /* =========================  
+     META RESPONSE  
+  ========================= */  
+  const metaResponse = new meta.MetaResponse(  
+  id,  
+  Provider.TYPE,  
+  cleanTitle(metaMap['og:title'] || 'Video'),  
+    {  
+      links,  
+      description: metaMap['description'],  
+      background,  
+      poster,  
+      genres  
+    }  
+  );  
+  
+  logger.debug({ videoPageUrl, poster }, 'XVideos FINAL extraction');  
+  
+  return {  
+    metaResponse,  
+    videoPageUrl  
+  };  
+}    
+  
+  async processStreams({ id }) {    
+  
+    const html = await this.fetchHtml(id);    
+  
+    const metaData = this.parseVideoPage({ id, html });    
+  
+    logger.debug({ videoPageUrl: metaData.videoPageUrl }, 'XVideos stream source');    
+  
+    let streamsResponse = await super.getStreams(metaData);    
+  
+    /* =========================    
+       🔥 FIX LOW QUALITY ISSUE    
+    ========================= */    
+    if (streamsResponse?.streams?.length) {    
+  
+  streamsResponse.streams = streamsResponse.streams.map(s => {    
+  
+    // ✅ SAFE RESOLUTION FALLBACK    
+    const match = s.url?.match(/(\d{3,4})p/);    
+const resolution =    
+  s.resolution ||    
+  (match ? match[1] + 'p' : null) ||    
+  'unknown';    
+  
+    // ✅ SAFE URL BUILD (DO NOT BREAK PATH)    
+    let finalUrl = s.url;    
+  
+if (!s.url.startsWith('http') && metaData.videoPageUrl) {    
+  const base = metaData.videoPageUrl.substring(    
+    0,    
+    metaData.videoPageUrl.lastIndexOf('/') + 1    
+  );    
+  finalUrl = base + s.url;    
+}    
+  
+    return {    
+      ...s,    
+      url: finalUrl,    
+      name: `XVideos ${resolution}`,    
+      quality: resolution    
+    };    
+  });    
+  
+  // ✅ SORT PROPERLY    
+  streamsResponse.streams.sort((a, b) => {    
+    const getNum = (r) => parseInt(r) || 0;    
+    return getNum(b.quality) - getNum(a.quality);    
+  });    
+  
+  return streamsResponse;    
+}    
+  
+    const $ = load(html);    
+    let streams = [];    
+  
+    try {    
+      const json = JSON.parse(    
+        $('script[type="application/ld+json"]').first().text()    
+      );    
+  
+      if (json && json.contentUrl) {    
+        streams.push({    
+          type: 'movie',    
+          url: json.contentUrl,    
+          name: 'Onlyporn'    
+        });    
+      }    
+  
+    } catch (e) {    
+      logger.warn('ld+json parse failed');    
+    }    
+  
+    return { streams };    
+  }    
+  
+  transformStream(url, stream) {    
+    return {    
+      ...stream,    
+      url: url.includes('hls.m3u8')    
+        ? url.replace('hls.m3u8', '') + stream.url // ✅ ALWAYS build full URL    
+        : url + stream.url    
+    };    
+  }    
+}    
   
 module.exports = XvideosProvider.create;
