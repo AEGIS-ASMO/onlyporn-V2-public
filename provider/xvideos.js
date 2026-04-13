@@ -28,7 +28,6 @@ const htmlCache = new Map();
 const inFlight = new Map(); // ✅ FIX (missing before)  
 const HTML_TTL = 1000 * 60 * 5; // 5 min 
 
-const globalSeen = new Set();
   
 class XvideosProvider extends Provider {  
   
@@ -100,45 +99,41 @@ if (htmlCache.size > 100) {
    getCatalogMetas(html) {
   const $ = load(html);
   const metadatas = [];
-  
+  const seen = new Set();
 
   $('div.thumb-block a').each((_, el) => {
     const href = $(el).attr('href');
     if (!href || !href.startsWith('/video')) return;
 
-    const idMatch = href.match(/\/video\.[^/]+\/\d+/);
-const id = idMatch ? idMatch[0] : href;
+    const id = new URL(href, this.baseUrl)
+      .pathname
+      .replace(/\/$/, '');
 
-    if (globalSeen.has(id)) return;
-globalSeen.add(id);
+    // ✅ PROPER DEDUPE
+    if (seen.has(id)) return;
+    seen.add(id);
 
     const parent = $(el).closest('div.thumb-block');
     const img = parent.find('img').first();
 
     let thumb =
-  img.attr('data-thumb_url') ||
-  img.attr('data-thumb') ||
-  img.attr('data-src') ||
-  img.attr('src');
+      img.attr('data-thumb_url') ||
+      img.attr('data-thumb') ||
+      img.attr('data-src') ||
+      img.attr('src');
 
-thumb = normalizeUrl(thumb);
+    thumb = normalizeUrl(thumb);
 
+    if (!thumb || thumb.includes('lightbox-blank')) {
+      thumb = DEFAULT_POSTER;
+    }
 
-// fallback
-if (!thumb || thumb.includes('lightbox-blank')) {
-  thumb = DEFAULT_POSTER;
-}
-
-    let titleRaw =
-  $(el).attr('title') ||
-  $(el).find('img').attr('alt') ||
-  $(el).closest('div.thumb-block')
-    .find('.thumb-under p > a')
-    .attr('title') ||
-  $(el).closest('div.thumb-block')
-    .find('.thumb-under p > a')
-    .text() ||
-  'Video';
+    const titleRaw =
+      $(el).attr('title') ||
+      $(el).find('img').attr('alt') ||
+      parent.find('.thumb-under p > a').attr('title') ||
+      parent.find('.thumb-under p > a').text() ||
+      'Video';
 
     metadatas.push(
       new meta.MetaPreview(
