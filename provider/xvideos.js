@@ -266,12 +266,20 @@ if (isBroken) {
     null;
 
   let poster =
+  // 🥇 MOST COMPATIBLE (CDN-safe)
+  metaMap['og:image'] ||
+
+  // 🥈 player thumbs
   extract(regexThumb169) ||
   extract(regexThumb) ||
+
+  // 🥉 fallback scraping
   html.match(/thumbs?[-\w]*\.xvideos-cdn\.com[^"']+xv_\d+_[tp]\.(jpg|avif)/)?.[0] ||
-  metaMap['og:image'] ||
+
   DEFAULT_POSTER;
 console.log('RAW POSTER:', poster);
+console.log('OG IMAGE:', metaMap['og:image']);
+console.log('CDN POSTER:', poster);
 
 poster = normalizeUrl(poster);
 
