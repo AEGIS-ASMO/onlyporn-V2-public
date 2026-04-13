@@ -283,6 +283,14 @@ console.log('CDN POSTER:', poster);
 
 poster = normalizeUrl(poster);
 
+// 🔥 convert thumb CDN → public CDN
+if (poster.includes('thumb-cdn')) {
+  poster = poster.replace(
+    /thumb-cdn\d+\.xvideos-cdn\.com/,
+    'i-cdn77.xvideos-cdn.com'
+  );
+}
+
 // 🔥 upgrade thumbnail → poster (CRITICAL FIX)
 if (poster?.includes('_t.')) {
   poster = poster.replace('_t.', '_p.');
