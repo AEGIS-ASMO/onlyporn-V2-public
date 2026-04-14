@@ -112,16 +112,26 @@ if (htmlCache.size > 300) {
     return this.handleSearch({ ...args, extra: { search: args.extra.genre } });    
   }    
   
-  handlePagination(url, { extra: { skip, search } }) {    
-  
-    const prefix = url.includes('?') ? '&' : '?';    
-  
-    if (search) {    
-      return `${url}${prefix}p=${Math.floor(skip / 25)}`;    
-    }    
-  
-    return `${url}${prefix}p=${this.page(skip)}`;    
-  }    
+  handlePagination(url, { extra: { skip, search } }) {
+
+  const page = Math.floor(skip / 48); // homepage ~48 items
+
+  // ✅ SEARCH → use ?p=
+  if (search) {
+    const prefix = url.includes('?') ? '&' : '?';
+    return `${url}${prefix}p=${page}`;
+  }
+
+  // ✅ DEFAULT HOMEPAGE → use /new/
+  if (url === this.baseUrl || url === `${this.baseUrl}/`) {
+    return page === 0
+      ? this.baseUrl
+      : `${this.baseUrl}/new/${page}`;
+  }
+
+  // ✅ OTHER CASES (fallback)
+  return `${this.baseUrl}/new/${page}`;
+}    
   
    getCatalogMetas(html) {  
   const $ = load(html);  
