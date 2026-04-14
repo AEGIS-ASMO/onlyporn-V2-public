@@ -25,33 +25,53 @@ const normalizeUrl = (url) => {
 };
 
 const resolvePoster = (url) => {
-  if (!url) return DEFAULT_POSTER;
+  console.log('--- RESOLVE POSTER START ---');
+  console.log('input:', url);
+
+  if (!url) {
+    console.log('❌ no url → DEFAULT');
+    return DEFAULT_POSTER;
+  }
 
   url = normalizeUrl(url);
+  console.log('after normalize:', url);
 
-  if (!url) return DEFAULT_POSTER;
+  if (!url) {
+    console.log('❌ normalize failed → DEFAULT');
+    return DEFAULT_POSTER;
+  }
 
-  // ❌ kill AVIF (Stremio unreliable)
+  // AVIF → JPG
   if (url.includes('.avif')) {
+    console.log('⚠️ AVIF detected, converting...');
     url = url.replace(/xv_\d+_p\.avif/, 'xv_25_t.jpg');
   }
 
-  // ✅ always upgrade to best JPG thumbnail
+  // upgrade quality
+  const beforeUpgrade = url;
   url = url.replace(/xv_\d+_t\.jpg/, 'xv_25_t.jpg');
+  if (beforeUpgrade !== url) {
+    console.log('⬆️ upgraded quality:', url);
+  }
 
-  // ✅ force CDN consistency
+  // force CDN
   if (!url.includes('thumb-cdn77')) {
+    console.log('🌐 forcing CDN');
     url = url.replace(/https:\/\/[^/]+/, 'https://thumb-cdn77.xvideos-cdn.com');
   }
 
-  // ❌ invalid cases
+  // invalid
   if (
     !url.startsWith('http') ||
     url.includes('lightbox') ||
     url.includes('default')
   ) {
+    console.log('❌ invalid → DEFAULT');
     return DEFAULT_POSTER;
   }
+
+  console.log('✅ FINAL POSTER:', url);
+  console.log('--- RESOLVE POSTER END ---');
 
   return url;
 };
@@ -156,13 +176,18 @@ id = id
     const img = parent.find('img').first();  
   
     let thumb =
-  img.attr('data-thumb_url169') || // 🔥 NEW (best quality)
+  img.attr('data-thumb_url169') ||
   img.attr('data-thumb_url') ||
   img.attr('data-thumb') ||
   img.attr('data-src') ||
   img.attr('src');
 
-thumb = resolvePoster(thumb);  
+console.log('--- CATALOG POSTER DEBUG ---');
+console.log('raw thumb:', thumb);
+
+thumb = resolvePoster(thumb);
+
+console.log('final thumb:', thumb);  
   
     let titleRaw =  
   $(el).attr('title') ||  
@@ -303,14 +328,21 @@ console.log('--- BACKGROUND DEBUG ---');
 console.log('thumb169:', extract(regexThumb169));  
 console.log('thumb:', extract(regexThumb));  
 console.log('og:image:', metaMap['og:image']);  
-console.log('FINAL background:', background);  
+console.log('FINAL background:', background);
+
+console.log('--- POSTER DEBUG ---');
+console.log('og:image:', metaMap['og:image']);
+console.log('slide:', extract(regexThumbSlide));
+console.log('thumb169:', extract(regexThumb169));
+console.log('thumb:', extract(regexThumb));  
   
   let poster = resolvePoster(
   metaMap['og:image'] ||
   extract(regexThumbSlide) ||
   extract(regexThumb169) ||
   extract(regexThumb)
-);  
+);
+console.log('FINAL poster:', poster);  
   
   /* =========================  
      GENRES  
