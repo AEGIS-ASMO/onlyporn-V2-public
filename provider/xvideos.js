@@ -149,14 +149,33 @@ thumb = normalizeUrl(thumb);
 if (!thumb) {
   thumb = DEFAULT_POSTER;
 } else if (thumb.includes('THUMBNUM')) {
-  // try fallback from other attributes if available
-  const fallback =
-    img.attr('data-thumb_url169') ||
-    img.attr('data-thumb_url');
 
-  thumb = normalizeUrl(fallback);
+  // Try to extract frame count from any available attribute
+  const candidates = [
+    img.attr('data-thumb'),
+    img.attr('data-src'),
+    img.attr('src')
+  ].filter(Boolean);
 
-  if (!thumb || thumb.includes('THUMBNUM')) {
+  let resolved = null;
+
+  for (const c of candidates) {
+    const match = c.match(/xv_(\d+)_t\.jpg/);
+    if (match) {
+      resolved = thumb.replace('THUMBNUM', match[1]);
+      break;
+    }
+  }
+
+  // fallback: try to guess from known range (1–30)
+  if (!resolved) {
+    // pick middle frame (best visual usually)
+    resolved = thumb.replace('THUMBNUM', '15');
+  }
+
+  thumb = normalizeUrl(resolved);
+
+  if (!thumb) {
     thumb = DEFAULT_POSTER;
   }
 }
