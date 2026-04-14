@@ -15,12 +15,13 @@ const cleanTitle = (title = '') =>
 const normalizeUrl = (url) => {
   if (!url || typeof url !== 'string') return undefined;
 
+  if (!url.includes('xvideos-cdn.com')) return url; // ✅ ADD THIS
+
+if (url.includes('thumb-cdn77')) return url;
+
   return url
     .replace(/^\/\//, 'https://')
-
-    // unify ALL thumb CDNs
     .replace(/thumbs?-cdn\d+\.xvideos-cdn\.com/, 'thumb-cdn77.xvideos-cdn.com')
-    
     .replace(/thumbs\d*\.xvideos-cdn\.com/, 'thumb-cdn77.xvideos-cdn.com');
 };
 
@@ -43,7 +44,17 @@ const resolvePoster = (url) => {
 const htmlCache = new Map();    
   
 const inFlight = new Map(); // ✅ FIX (missing before)    
-const HTML_TTL = 1000 * 60 * 5; // 5 min    
+const HTML_TTL = 1000 * 60 * 5; // 5 min
+
+const REGEX = {
+  videoHLS: /html5player\.setVideoHLS\(['"]([^'"]+)['"]\)/,
+  videoHigh: /html5player\.setVideoUrlHigh\(['"]([^'"]+)['"]\)/,
+  videoLow: /html5player\.setVideoUrlLow\(['"]([^'"]+)['"]\)/,
+  thumb169: /html5player\.setThumbUrl169\(['"]([^'"]+)['"]\)/,
+  thumb: /html5player\.setThumbUrl\(['"]([^'"]+)['"]\)/,
+  thumbCdn: /(https:\/\/thumb-cdn\d+\.xvideos-cdn\.com\/[^'"]+xv_\d+_p\.avif)/,
+  thumbSlide: /(https:\/\/thumb(?:-cdn\d+)?\.xvideos-cdn\.com\/[^'"]+xv_\d+_t\.jpg)/
+};    
   
 class XvideosProvider extends Provider {    
   
@@ -65,7 +76,7 @@ class XvideosProvider extends Provider {
     if (inFlight.has(url)) {    
       return inFlight.get(url);    
     }    
-console.info('fetching url', url);    
+    
   
     const promise = (async () => {    
   try {    
@@ -74,7 +85,7 @@ console.info('fetching url', url);
     const html = await super.fetchHtml(url);    
   
     htmlCache.set(url, { data: html, time: Date.now() });    
-if (htmlCache.size > 100) {    
+if (htmlCache.size > 300) {    
   const firstKey = htmlCache.keys().next().value;    
   htmlCache.delete(firstKey);    
 }    
@@ -129,10 +140,12 @@ id = id
   .replace(/\/$/, '');  
   
     if (seen.has(id)) return;  
-    seen.add(id);  
-  
-    const parent = $(el).closest('div.thumb-block');  
-    const img = parent.find('img').first();  
+    seen.add(id); 
+
+const parent = $(el).closest('div.thumb-block');
+const img = parent.find('img').first();
+const titleAnchor = parent.find('.thumb-under p > a'); 
+      
   
     let thumb =
   img.attr('data-thumb_url169') ||
@@ -141,8 +154,7 @@ id = id
   img.attr('data-src') ||
   img.attr('src');
 
-console.log('--- CATALOG POSTER DEBUG ---');
-console.log('raw thumb:', thumb);
+
 
 thumb = normalizeUrl(thumb);
 
@@ -180,17 +192,14 @@ if (!thumb) {
   }
 }
 
-console.log('final thumb:', thumb);  
   
-    let titleRaw =  
-  $(el).attr('title') ||  
-  $(el).find('img').attr('alt') ||  
-  $(el).closest('div.thumb-block')  
-    .find('.thumb-under p > a')  
-    .attr('title') ||  
-  $(el).closest('div.thumb-block')  
-    .find('.thumb-under p > a')  
-    .text() ||  
+  
+
+let titleRaw =
+  $(el).attr('title') ||
+  img.attr('alt') ||
+  titleAnchor.attr('title') ||
+  titleAnchor.text() ||
   'Video';  
   
     metadatas.push(  
@@ -215,8 +224,7 @@ console.log('final thumb:', thumb);
   
   const $ = load(html);  
   
-const hasVideoSources =  
-  /html5player\.setVideo(HLS|UrlHigh|UrlLow)\(/.test(html);  
+  
   
 let jsonContentUrl = null;  
   
@@ -227,12 +235,11 @@ try {
   jsonContentUrl = json?.contentUrl || null;  
 } catch (e) {}  
   
-const hasVideo =  
-  /html5player\.setVideo(HLS|UrlHigh|UrlLow)\(/.test(html);  
+const hasVideo = REGEX.videoHLS.test(html) || REGEX.videoHigh.test(html) || REGEX.videoLow.test(html);  
   
-const isBroken =  
-  !hasVideoSources &&  
-  !jsonContentUrl &&  
+const isBroken =
+  !hasVideo &&
+  !jsonContentUrl &&
   !html.includes('html5player');  
   
 if (isBroken) {  
@@ -276,29 +283,18 @@ if (isBroken) {
   ========================= */  
   const extract = (regex) => {  
     const m = regex.exec(html);  
-    return m ? m[1].replace(/\\\//g, '/') : '';  
+    return m ? m[1] : '';  
   };  
   
-  const regexVideoHLS = /html5player\.setVideoHLS\(['"]([^'"]+)['"]\)/;  
-  const regexVideoHigh = /html5player\.setVideoUrlHigh\(['"]([^'"]+)['"]\)/;  
-  const regexVideoLow = /html5player\.setVideoUrlLow\(['"]([^'"]+)['"]\)/;  
-  
-  const regexThumb169 = /html5player\.setThumbUrl169\(['"]([^'"]+)['"]\)/;  
-  const regexThumb = /html5player\.setThumbUrl\(['"]([^'"]+)['"]\)/;  
-  
-  // 🔥 CDN / AVIF fallback (your missing case)  
-  const regexThumbCdn = /(https:\/\/thumb-cdn\d+\.xvideos-cdn\.com\/[^'"]+xv_\d+_p\.avif)/;  
-  
-  // 🔥 slide preview fallback  
-  const regexThumbSlide = /(https:\/\/thumb(?:-cdn\d+)?\.xvideos-cdn\.com\/[^'"]+xv_\d+_t\.jpg)/;  
+    
   
   /* =========================  
      VIDEO URL  
   ========================= */  
-  let videoPageUrl =  
-    extract(regexVideoHLS) ||  
-    extract(regexVideoHigh) ||  
-    extract(regexVideoLow);  
+  let videoPageUrl =
+  extract(REGEX.videoHLS) ||
+  extract(REGEX.videoHigh) ||
+  extract(REGEX.videoLow);  
   
   /* =========================  
      META TAGS  
@@ -309,29 +305,20 @@ if (isBroken) {
     metaMap[attribs.name || attribs.property] = attribs.content;  
   });  
   
-  /* =========================  
-     BACKGROUND (LOW PRIORITY)  
-  ========================= */  
-  let background = resolvePoster(
-  extract(regexThumb169) ||   // BEST quality (wide)
-  extract(regexThumbCdn) ||   // AVIF high quality
-  extract(regexThumb) ||      
+  const matchThumb169 = html.match(REGEX.thumb169);
+const matchThumbCdn = html.match(REGEX.thumbCdn);
+const matchThumb = html.match(REGEX.thumb);
+
+let background = resolvePoster(
+  matchThumb169?.[1] ||
+  matchThumbCdn?.[1] ||
+  matchThumb?.[1] ||
   metaMap['og:image']
 );  
-console.log('--- BACKGROUND DEBUG ---');  
-console.log('thumb169:', extract(regexThumb169));  
-console.log('thumb:', extract(regexThumb));  
-console.log('og:image:', metaMap['og:image']);  
-console.log('FINAL background:', background);
-
-console.log('--- POSTER DEBUG ---');
-console.log('og:image:', metaMap['og:image']);
-console.log('slide:', extract(regexThumbSlide));
-console.log('thumb169:', extract(regexThumb169));
-console.log('thumb:', extract(regexThumb));  
+  
   
   let poster = background;
-console.log('FINAL poster:', poster);  
+  
   
   /* =========================  
      GENRES  
@@ -418,7 +405,7 @@ if (!s.url.startsWith('http') && metaData.videoPageUrl) {
   return streamsResponse;    
 }    
   
-    const $ = load(html);    
+        
     let streams = [];    
   
     try {    
