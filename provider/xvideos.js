@@ -144,7 +144,22 @@ id = id
 console.log('--- CATALOG POSTER DEBUG ---');
 console.log('raw thumb:', thumb);
 
-thumb = normalizeUrl(thumb) || DEFAULT_POSTER;
+thumb = normalizeUrl(thumb);
+
+if (!thumb) {
+  thumb = DEFAULT_POSTER;
+} else if (thumb.includes('THUMBNUM')) {
+  // try fallback from other attributes if available
+  const fallback =
+    img.attr('data-thumb_url169') ||
+    img.attr('data-thumb_url');
+
+  thumb = normalizeUrl(fallback);
+
+  if (!thumb || thumb.includes('THUMBNUM')) {
+    thumb = DEFAULT_POSTER;
+  }
+}
 
 console.log('final thumb:', thumb);  
   
