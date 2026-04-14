@@ -20,7 +20,7 @@ const normalizeUrl = (url) => {
 
     // unify ALL thumb CDNs
     .replace(/thumbs?-cdn\d+\.xvideos-cdn\.com/, 'thumb-cdn77.xvideos-cdn.com')
-    .replace(/thumbs-gcore\.xvideos-cdn\.com/, 'thumb-cdn77.xvideos-cdn.com')
+    
     .replace(/thumbs\d*\.xvideos-cdn\.com/, 'thumb-cdn77.xvideos-cdn.com');
 };
 
@@ -290,7 +290,9 @@ console.log('--- POSTER DEBUG ---');
 console.log('poster before normalize:', poster);  
   
 poster = normalizeUrl(poster);  
-console.log('FINAL poster:', poster); 
+console.log('FINAL poster:', poster);
+
+poster = poster?.replace(/xv_\d+_t\.jpg/, 'xv_25_t.jpg'); 
 
 if (poster && !poster.includes('thumb-cdn77')) {
   poster = poster.replace(/https:\/\/[^/]+/, 'https://thumb-cdn77.xvideos-cdn.com');
