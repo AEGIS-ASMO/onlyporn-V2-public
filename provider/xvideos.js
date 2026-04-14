@@ -25,52 +25,17 @@ const normalizeUrl = (url) => {
 };
 
 const resolvePoster = (url) => {
-  console.log('--- RESOLVE POSTER START ---');
-  console.log('input:', url);
-
-  if (!url) {
-    console.log('❌ no url → DEFAULT');
-    return DEFAULT_POSTER;
-  }
+  if (!url) return DEFAULT_POSTER;
 
   url = normalizeUrl(url);
-  console.log('after normalize:', url);
+  if (!url) return DEFAULT_POSTER;
 
-  if (!url) {
-    console.log('❌ normalize failed → DEFAULT');
-    return DEFAULT_POSTER;
-  }
-
-  // ✅ AVIF → JPG (keep SAME frame number)
+  // ✅ convert AVIF → JPG (only needed fix)
   if (url.includes('.avif')) {
-    console.log('⚠️ AVIF detected, converting...');
     url = url
       .replace(/xv_(\d+)_p\.avif/, 'xv_$1_t.jpg')
-      .replace(/\.avif$/, '.jpg'); // fallback
+      .replace(/\.avif$/, '.jpg');
   }
-
-  // ❌ DO NOT force frame like xv_25 anymore
-  // ❌ REMOVE this line completely:
-  // url = url.replace(/xv_\d+_t\.jpg/, 'xv_25_t.jpg');
-
-  // ✅ force CDN consistency
-  if (!url.includes('thumb-cdn77')) {
-    console.log('🌐 forcing CDN');
-    url = url.replace(/https:\/\/[^/]+/, 'https://thumb-cdn77.xvideos-cdn.com');
-  }
-
-  // ❌ invalid cases
-  if (
-    !url.startsWith('http') ||
-    url.includes('lightbox') ||
-    url.includes('default')
-  ) {
-    console.log('❌ invalid → DEFAULT');
-    return DEFAULT_POSTER;
-  }
-
-  console.log('✅ FINAL POSTER:', url);
-  console.log('--- RESOLVE POSTER END ---');
 
   return url;
 };
@@ -184,7 +149,7 @@ id = id
 console.log('--- CATALOG POSTER DEBUG ---');
 console.log('raw thumb:', thumb);
 
-thumb = resolvePoster(thumb);
+thumb = normalizeUrl(thumb) || DEFAULT_POSTER;
 
 console.log('final thumb:', thumb);  
   
@@ -318,11 +283,12 @@ if (isBroken) {
   /* =========================  
      BACKGROUND (LOW PRIORITY)  
   ========================= */  
-  let background =  
-    extract(regexThumb169) ||  
-    extract(regexThumb) ||  
-    metaMap['og:image'] ||  
-    null;  
+  let background = resolvePoster(
+  extract(regexThumb169) ||   // BEST quality (wide)
+  extract(regexThumbCdn) ||   // AVIF high quality
+  extract(regexThumb) ||      
+  metaMap['og:image']
+);  
 console.log('--- BACKGROUND DEBUG ---');  
 console.log('thumb169:', extract(regexThumb169));  
 console.log('thumb:', extract(regexThumb));  
@@ -335,12 +301,7 @@ console.log('slide:', extract(regexThumbSlide));
 console.log('thumb169:', extract(regexThumb169));
 console.log('thumb:', extract(regexThumb));  
   
-  let poster = resolvePoster(
-  metaMap['og:image'] ||
-  extract(regexThumbSlide) ||
-  extract(regexThumb169) ||
-  extract(regexThumb)
-);
+  let poster = background;
 console.log('FINAL poster:', poster);  
   
   /* =========================  
