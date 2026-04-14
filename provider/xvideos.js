@@ -30,12 +30,7 @@ const resolvePoster = (url) => {
   url = normalizeUrl(url);
   if (!url) return DEFAULT_POSTER;
 
-  // ✅ convert AVIF → JPG (only needed fix)
-  if (url.includes('.avif')) {
-    url = url
-      .replace(/xv_(\d+)_p\.avif/, 'xv_$1_t.jpg')
-      .replace(/\.avif$/, '.jpg');
-  }
+  
 
   return url;
 };
