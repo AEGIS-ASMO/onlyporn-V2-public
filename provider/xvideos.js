@@ -41,26 +41,25 @@ const resolvePoster = (url) => {
     return DEFAULT_POSTER;
   }
 
-  // AVIF → JPG
+  // ✅ AVIF → JPG (keep SAME frame number)
   if (url.includes('.avif')) {
     console.log('⚠️ AVIF detected, converting...');
-    url = url.replace(/xv_\d+_p\.avif/, 'xv_25_t.jpg');
+    url = url
+      .replace(/xv_(\d+)_p\.avif/, 'xv_$1_t.jpg')
+      .replace(/\.avif$/, '.jpg'); // fallback
   }
 
-  // upgrade quality
-  const beforeUpgrade = url;
-  url = url.replace(/xv_\d+_t\.jpg/, 'xv_25_t.jpg');
-  if (beforeUpgrade !== url) {
-    console.log('⬆️ upgraded quality:', url);
-  }
+  // ❌ DO NOT force frame like xv_25 anymore
+  // ❌ REMOVE this line completely:
+  // url = url.replace(/xv_\d+_t\.jpg/, 'xv_25_t.jpg');
 
-  // force CDN
+  // ✅ force CDN consistency
   if (!url.includes('thumb-cdn77')) {
     console.log('🌐 forcing CDN');
     url = url.replace(/https:\/\/[^/]+/, 'https://thumb-cdn77.xvideos-cdn.com');
   }
 
-  // invalid
+  // ❌ invalid cases
   if (
     !url.startsWith('http') ||
     url.includes('lightbox') ||
