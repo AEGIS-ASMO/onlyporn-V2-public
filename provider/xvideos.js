@@ -24,6 +24,38 @@ const normalizeUrl = (url) => {
     .replace(/thumbs\d*\.xvideos-cdn\.com/, 'thumb-cdn77.xvideos-cdn.com');
 };
 
+const resolvePoster = (url) => {
+  if (!url) return DEFAULT_POSTER;
+
+  url = normalizeUrl(url);
+
+  if (!url) return DEFAULT_POSTER;
+
+  // ❌ kill AVIF (Stremio unreliable)
+  if (url.includes('.avif')) {
+    url = url.replace(/xv_\d+_p\.avif/, 'xv_25_t.jpg');
+  }
+
+  // ✅ always upgrade to best JPG thumbnail
+  url = url.replace(/xv_\d+_t\.jpg/, 'xv_25_t.jpg');
+
+  // ✅ force CDN consistency
+  if (!url.includes('thumb-cdn77')) {
+    url = url.replace(/https:\/\/[^/]+/, 'https://thumb-cdn77.xvideos-cdn.com');
+  }
+
+  // ❌ invalid cases
+  if (
+    !url.startsWith('http') ||
+    url.includes('lightbox') ||
+    url.includes('default')
+  ) {
+    return DEFAULT_POSTER;
+  }
+
+  return url;
+};
+
   
   
 /* =========================    
@@ -123,19 +155,14 @@ id = id
     const parent = $(el).closest('div.thumb-block');  
     const img = parent.find('img').first();  
   
-    let thumb =  
-  img.attr('data-thumb_url') ||  
-  img.attr('data-thumb') ||  
-  img.attr('data-src') ||  
-  img.attr('src');  
-  
-thumb = normalizeUrl(thumb);  
-  
-  
-// fallback  
-if (!thumb || thumb.includes('lightbox-blank')) {  
-  thumb = DEFAULT_POSTER;  
-}  
+    let thumb =
+  img.attr('data-thumb_url169') || // 🔥 NEW (best quality)
+  img.attr('data-thumb_url') ||
+  img.attr('data-thumb') ||
+  img.attr('data-src') ||
+  img.attr('src');
+
+thumb = resolvePoster(thumb);  
   
     let titleRaw =  
   $(el).attr('title') ||  
@@ -278,29 +305,12 @@ console.log('thumb:', extract(regexThumb));
 console.log('og:image:', metaMap['og:image']);  
 console.log('FINAL background:', background);  
   
-  // ✅ POSTER (JPG FIRST - STREMIO SAFE)  
-let poster =  
-  metaMap['og:image'] ||        // 🥇 MOST RELIABLE  
-  extract(regexThumbSlide) ||   // 🥈 good fallback  
-  extract(regexThumb) ||        // 🥉 sometimes bad  
-  extract(regexThumb169) ||     // last resort  
-  DEFAULT_POSTER;  
-  
-console.log('--- POSTER DEBUG ---');  
-console.log('poster before normalize:', poster);  
-  
-poster = normalizeUrl(poster);  
-console.log('FINAL poster:', poster);
-
-poster = poster?.replace(/xv_\d+_t\.jpg/, 'xv_25_t.jpg'); 
-
-if (poster && !poster.includes('thumb-cdn77')) {
-  poster = poster.replace(/https:\/\/[^/]+/, 'https://thumb-cdn77.xvideos-cdn.com');
-}  
-  
-if (!poster || !poster.startsWith('http')) {  
-  poster = DEFAULT_POSTER;  
-}  
+  let poster = resolvePoster(
+  metaMap['og:image'] ||
+  extract(regexThumbSlide) ||
+  extract(regexThumb169) ||
+  extract(regexThumb)
+);  
   
   /* =========================  
      GENRES  
