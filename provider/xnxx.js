@@ -24,17 +24,6 @@ const normalizeUrl = (url) => {
   return url;
 };
 
-const normalizeVideoUrl = (url) => {
-  if (!url) return url;
-
-  const match = url.match(/(\/video-[^/]+)\/\d+/);
-
-  if (match) {
-    return `https://www.xnxx.com${match[1]}`;
-  }
-
-  return url;
-};
 
 const resolvePoster = (url) => {
   if (!url) return DEFAULT_POSTER;
@@ -177,7 +166,7 @@ class XnxxProvider extends Provider {
       if (!href || !href.startsWith('/video')) return;
 
       let id = new URL(href, this.baseUrl).href;
-id = normalizeVideoUrl(id);
+id = id.split('?')[0];
 
 // 🔥 CLEAN BAD URLS
 id = id
@@ -226,8 +215,7 @@ id = id
       return cached.data.metaResponse;
     }
 
-    const safeId = normalizeVideoUrl(args.id);
-const html = await this.fetchHtml(safeId);
+    const html = await this.fetchHtml(args.id);
     const parsed = this.parseVideoPage({ id: args.id, html });
 
     metaCache.set(args.id, {
