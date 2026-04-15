@@ -4,7 +4,7 @@ const { meta } = require('../model');
 const Provider = require('./provider');
 
 const DEFAULT_POSTER =
-  'https://thumb-cdn77.xvideos-cdn.com/default.jpg';
+  'https://thumb-cdn77.xnxx-cdn.com/default.jpg';
 
 /* =========================
    HELPERS
