@@ -183,14 +183,59 @@ id = id
 
       let thumb =
   img.attr('data-src') ||
+  img.attr('data-lazy-src') ||   // 🔥 NEW
   img.attr('data-original') ||
   img.attr('data-preview') ||
   img.attr('data-thumb') ||
   img.attr('src');
 
+// ✅ srcset
+if (!thumb) {
+  const srcset = img.attr('data-srcset') || img.attr('srcset');
+  if (srcset) {
+    thumb = srcset.split(',')[0].split(' ')[0];
+  }
+}
+
+// ✅ parent-level lazy attrs (VERY COMMON EDGE)
+if (!thumb) {
+  thumb =
+    parent.attr('data-src') ||
+    parent.attr('data-lazy-src');
+}
+
+// ✅ style fallback
+if (!thumb) {
+  const style = $(el).attr('style') || parent.attr('style');
+  const match = style && style.match(/url\((.*?)\)/);
+  if (match) thumb = match[1];
+}
+
+// ✅ brute fallback
+if (!thumb) {
+  const htmlBlock = parent.html();
+  const match = htmlBlock && htmlBlock.match(/https?:\/\/[^"]+_t\.jpg/);
+  if (match) thumb = match[0];
+}
+
 // ❌ ignore placeholders
 if (thumb && thumb.includes('lightbox-blank')) {
   thumb = null;
+}
+
+// ✅ normalize
+thumb = normalizeUrl(thumb);
+
+// ✅ Upgrade low-quality frames (fix xn_1_t → xn_15_t)
+if (thumb) {
+  thumb = thumb.replace(/_(\d+)_t\.jpg$/, (_, n) => {
+    const num = parseInt(n, 10);
+
+    // bump low frames
+    if (num < 10) return '_15_t.jpg';
+
+    return `_${num}_t.jpg`;
+  });
 }
 
 thumb = resolvePoster(thumb);
