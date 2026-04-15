@@ -46,6 +46,9 @@ const htmlCache = new Map();
 const inFlight = new Map(); // ✅ FIX (missing before)    
 const HTML_TTL = 1000 * 60 * 5; // 5 min
 
+const metaCache = new Map();
+const META_TTL = 1000 * 60 * 5;
+
 const REGEX = {
   videoHLS: /html5player\.setVideoHLS\(['"]([^'"]+)['"]\)/,
   videoHigh: /html5player\.setVideoUrlHigh\(['"]([^'"]+)['"]\)/,
@@ -225,14 +228,33 @@ let titleRaw =
   return metadatas;  
 }    
   
-  async getMetadata(args) {    
-    const html = await this.fetchHtml(args.id);    
-    return this.parseVideoPage({ id: args.id, html }).metaResponse;    
-  }    
+  async getMetadata(args) {
+  const cached = metaCache.get(args.id);
+  if (cached && (Date.now() - cached.time < META_TTL)) {
+    return cached.data.metaResponse;
+  }
+
+  const html = await this.fetchHtml(args.id);
+  const parsed = this.parseVideoPage({ id: args.id, html });
+
+  metaCache.set(args.id, {
+    data: parsed,
+    time: Date.now()
+  });
+
+if (metaCache.size > 300) {
+  const firstKey = metaCache.keys().next().value;
+  metaCache.delete(firstKey);
+}
+
+  return parsed.metaResponse;
+}    
   
-  parseVideoPage({ id, html }) {  
+  parseVideoPage({ id, html }) {
+
+const $ = load(html);  
   
-  const $ = load(html);  
+    
   
   
   
@@ -245,10 +267,16 @@ try {
   jsonContentUrl = json?.contentUrl || null;  
 } catch (e) {}  
   
-const hasVideo = REGEX.videoHLS.test(html) || REGEX.videoHigh.test(html) || REGEX.videoLow.test(html);  
+const videoMatch =
+  html.match(REGEX.videoHLS) ||
+  html.match(REGEX.videoHigh) ||
+  html.match(REGEX.videoLow);
+
+
+const videoPageUrl = videoMatch ? videoMatch[1] : null;  
   
 const isBroken =
-  !hasVideo &&
+  !videoPageUrl &&
   !jsonContentUrl &&
   !html.includes('html5player');  
   
@@ -286,44 +314,27 @@ if (isBroken) {
         this.baseUrl + $tag.attr('href')  
       )  
     );  
-  });  
+  });    
   
-  /* =========================  
-     REGEX EXTRACTORS  
-  ========================= */  
-  const extract = (regex) => {  
-    const m = regex.exec(html);  
-    return m ? m[1] : '';  
-  };  
+    
   
     
   
   /* =========================  
-     VIDEO URL  
-  ========================= */  
-  let videoPageUrl =
-  extract(REGEX.videoHLS) ||
-  extract(REGEX.videoHigh) ||
-  extract(REGEX.videoLow);  
-  
-  /* =========================  
      META TAGS  
   ========================= */  
-  const metaMap = {};  
-  $('meta').each((i, e) => {  
-    const attribs = e.attribs;  
-    metaMap[attribs.name || attribs.property] = attribs.content;  
-  });  
+  const title = $('meta[property="og:title"]').attr('content');
+const description = $('meta[name="description"]').attr('content');
+const ogImage = $('meta[property="og:image"]').attr('content');
+const keywords = $('meta[name="keywords"]').attr('content');  
   
-  const matchThumb169 = html.match(REGEX.thumb169);
-const matchThumbCdn = html.match(REGEX.thumbCdn);
-const matchThumb = html.match(REGEX.thumb);
+  const thumbMatch =
+  html.match(REGEX.thumb169) ||
+  html.match(REGEX.thumbCdn) ||
+  html.match(REGEX.thumb);
 
 let background = resolvePoster(
-  matchThumb169?.[1] ||
-  matchThumbCdn?.[1] ||
-  matchThumb?.[1] ||
-  metaMap['og:image']
+  thumbMatch?.[1] || ogImage
 );  
   
   
@@ -333,10 +344,9 @@ let background = resolvePoster(
   /* =========================  
      GENRES  
   ========================= */  
-  const genres =  
-    metaMap['keywords']  
-      ? metaMap['keywords'].split(',').map(g => g.trim())  
-      : [];  
+  const genres = keywords
+  ? keywords.split(',').map(g => g.trim())
+  : [];  
   
   
   /* =========================  
@@ -345,10 +355,10 @@ let background = resolvePoster(
   const metaResponse = new meta.MetaResponse(  
   id,  
   Provider.TYPE,  
-  cleanTitle(metaMap['og:title'] || 'Video'),  
+  cleanTitle(title || 'Video'),  
     {  
       links,  
-      description: metaMap['description'],  
+      description,  
       background,  
       poster,  
       genres  
@@ -363,15 +373,26 @@ let background = resolvePoster(
   };  
 }    
   
-  async processStreams({ id }) {    
-  
-    const html = await this.fetchHtml(id);    
-  
-    const metaData = this.parseVideoPage({ id, html });    
-  
-    logger.debug({ videoPageUrl: metaData.videoPageUrl }, 'XVideos stream source');    
-  
-    let streamsResponse = await super.getStreams(metaData);    
+  async processStreams({ id }) {
+
+  let cached = metaCache.get(id);
+  let metaData;
+
+  if (cached && (Date.now() - cached.time < META_TTL)) {
+    metaData = cached.data;
+  } else {
+    const html = await this.fetchHtml(id);
+    metaData = this.parseVideoPage({ id, html });
+
+    metaCache.set(id, {
+      data: metaData,
+      time: Date.now()
+    });
+  }
+
+  logger.debug({ videoPageUrl: metaData.videoPageUrl }, 'XVideos stream source');
+
+  let streamsResponse = await super.getStreams(metaData);    
   
     /* =========================    
        🔥 FIX LOW QUALITY ISSUE    
