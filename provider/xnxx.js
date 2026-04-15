@@ -299,9 +299,13 @@ id = id
 
     const thumbMatch = html.match(REGEX.thumb169);
 
-    let background = resolvePoster(
-      thumbMatch?.[1] || ogImage
-    );
+let background =
+  thumbMatch?.[1] ||
+  ogImage ||
+  $('video').attr('poster') || // 🔥 NEW
+  DEFAULT_POSTER;
+
+background = resolvePoster(background);
 
     let poster = background;
 
