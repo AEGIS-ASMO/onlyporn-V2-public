@@ -165,7 +165,13 @@ class XnxxProvider extends Provider {
       if (!href || !href.startsWith('/video')) return;
 
       let id = new URL(href, this.baseUrl).href;
-      id = id.split('?')[0];
+
+// 🔥 CLEAN BAD URLS
+id = id
+  .split('?')[0]
+  .replace(/\/THUMBNUM.*/, '') // 🚀 FIX
+  .replace(/\/\d+\/$/, '')     // remove weird numeric segments
+  .replace(/\/$/, '');
 
       if (seen.has(id)) return;
       seen.add(id);
