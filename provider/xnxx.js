@@ -182,10 +182,19 @@ id = id
       const img = parent.find('img').first();
 
       let thumb =
-        img.attr('data-src') ||
-        img.attr('src');
+  img.attr('data-src') ||
+  img.attr('data-original') ||
+  img.attr('data-preview') ||
+  img.attr('data-thumb') ||
+  img.attr('src');
 
-      thumb = resolvePoster(thumb);
+// ❌ ignore placeholders
+if (thumb && thumb.includes('lightbox-blank')) {
+  thumb = null;
+}
+
+thumb = resolvePoster(thumb);
+
 
       let titleRaw =
         img.attr('alt') ||
