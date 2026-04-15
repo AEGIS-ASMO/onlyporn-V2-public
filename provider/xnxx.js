@@ -171,8 +171,7 @@ id = id.split('?')[0];
 // 🔥 CLEAN BAD URLS
 id = id
   .split('?')[0]
-  .replace(/\/THUMBNUM.*/, '') // 🚀 FIX
-  .replace(/\/\d+\/$/, '')     // remove weird numeric segments
+  .replace(/\/THUMBNUM.*/, '')
   .replace(/\/$/, '');
 
       if (seen.has(id)) return;
