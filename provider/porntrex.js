@@ -28,6 +28,34 @@ async fetchHtml(url) {
   });
 }
 
+async resolveStream(url) {
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      redirect: 'manual',
+      headers: {
+        'User-Agent': 'Mozilla/5.0',
+        'Referer': 'https://www.porntrex.com/',
+        'Cookie': 'kt_tcookie=1; confirmed=true'
+      }
+    });
+
+    const location = res.headers.get('location');
+
+    return location || url;
+  } catch (e) {
+    logger.warn({ error: e.message }, 'Stream resolve failed');
+    return null;
+  }
+}
+
+    return res.url; // 🔥 FINAL CDN URL
+  } catch (e) {
+    logger.warn({ error: e.message }, 'Stream resolve failed');
+    return null;
+  }
+}
+
   static create() {
     return new PorntrexProvider();
   }
@@ -141,7 +169,7 @@ async fetchHtml(url) {
 
   async getMetadata(args) {
   const html = await this.fetchHtml(args.id);
-  const parsed = this.parseVideoPage({ id: args.id, html });
+  const parsed = await this.parseVideoPage({ id: args.id, html });
   return parsed.metaResponse;
 }
 
@@ -149,7 +177,7 @@ async fetchHtml(url) {
      PARSER
   ========================= */
 
-  parseVideoPage({ id, html }) {
+  async parseVideoPage({ id, html }) {
   const $ = load(html);
 
   /* =========================
@@ -269,17 +297,28 @@ async fetchHtml(url) {
      RETURN STREAMS
   ========================= */
 
-  return {
-    metaResponse,
-    streams: streams.map(s => ({
-      type: 'movie',
-      url: s.url,
-      name: s.quality,
-      behaviorHints: {
-        notWebReady: false
-      }
-    }))
-  };
+  const resolvedStreams = [];
+
+for (const s of streams) {
+  const finalUrl = await this.resolveStream(s.url);
+logger.debug(finalUrl, 'Resolved stream');
+
+  if (!finalUrl) continue;
+
+  resolvedStreams.push({
+    type: 'movie',
+    url: finalUrl,
+    name: s.quality,
+    behaviorHints: {
+      notWebReady: false
+    }
+  });
+}
+
+return {
+  metaResponse,
+  streams: resolvedStreams
+};
 }
 }
 module.exports = PorntrexProvider.create;
