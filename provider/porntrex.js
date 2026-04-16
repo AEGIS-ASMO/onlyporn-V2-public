@@ -131,101 +131,101 @@ class PorntrexProvider extends Provider {
 
   parseVideoPage({ id, html }) {
 
-    const regex = /var\s+flashvars\s*=\s*(\{[\s\S]*?\});/;
-    const match = html.match(regex);
+  let data = null;
 
-    if (!match || !match[1]) {
-      logger.warn('Porntrex: flashvars not found');
-      return {};
-    }
+  /* =========================
+     TRY 1: flashvars (old)
+  ========================= */
+  let match = html.match(/var\s+flashvars\s*=\s*(\{[\s\S]*?\});/);
 
-    let data;
-
-    try {
-      data = JSON.parse(this.fixLooseJson(match[1]));
-    } catch (e) {
-      logger.warn('Porntrex: JSON parse failed');
-      return {};
-    }
-
-    const {
-      video_title,
-      video_categories,
-      preview_url,
-      video_alt_url5,
-      video_alt_url4,
-      video_alt_url3,
-      video_alt_url2,
-      video_alt_url,
-      video_alt_url5_text,
-      video_alt_url4_text,
-      video_alt_url3_text,
-      video_alt_url2_text,
-      video_alt_url_text,
-    } = data;
-
-    const image = preview_url
-      ? (preview_url.startsWith('//') ? 'https:' + preview_url : preview_url)
-      : null;
-
-    const metaResponse = new meta.MetaResponse(
-      id,
-      Provider.TYPE,
-      video_title || 'Video',
-      {
-        genres: video_categories
-          ? video_categories.split(',').map(g => g.trim())
-          : [],
-        background: image,
-        poster: image,
-        description: video_title || ''
-      }
-    );
-
-    return {
-      metaResponse,
-      video_alt_url5,
-      video_alt_url4,
-      video_alt_url3,
-      video_alt_url2,
-      video_alt_url,
-      video_alt_url5_text,
-      video_alt_url4_text,
-      video_alt_url3_text,
-      video_alt_url2_text,
-      video_alt_url_text,
-    };
+  /* =========================
+     TRY 2: window.flashvars
+  ========================= */
+  if (!match) {
+    match = html.match(/window\.flashvars\s*=\s*(\{[\s\S]*?\});/);
   }
 
   /* =========================
-     STREAMS
+     TRY 3: kt_player config
+  ========================= */
+  if (!match) {
+    match = html.match(/kt_player\s*\(\s*['"][^'"]+['"]\s*,\s*(\{[\s\S]*?\})\s*\)/);
+  }
+
+  if (!match || !match[1]) {
+    logger.warn('Porntrex: no player data found');
+    return {};
+  }
+
+  try {
+    data = JSON.parse(this.fixLooseJson(match[1]));
+  } catch (e) {
+    logger.warn('Porntrex: JSON parse failed');
+    return {};
+  }
+
+  /* =========================
+     EXTRACT FIELDS
   ========================= */
 
-  async getStreams(meta) {
-    if (!meta) return { streams: [] };
+  const title =
+    data.video_title ||
+    data.title ||
+    'Video';
 
-    const qualities = [
-      'video_alt_url5',
-      'video_alt_url4',
-      'video_alt_url3',
-      'video_alt_url2',
-      'video_alt_url',
-    ];
+  const categories =
+    data.video_categories ||
+    data.categories ||
+    '';
 
-    const streams = qualities
-      .filter(key => meta[key])
-      .map(key => ({
-        url: meta[key].startsWith('http')
-          ? meta[key]
-          : 'https://' + meta[key],
-        name: meta[key + '_text'] || key,
-        type: Provider.TYPE,
-      }));
+  const preview =
+    data.preview_url ||
+    data.preview ||
+    null;
 
-    logger.debug({ streams }, 'streams %d', streams.length);
+  /* =========================
+     META
+  ========================= */
 
-    return { streams };
-  }
+  const metaResponse = new meta.MetaResponse(
+    id,
+    Provider.TYPE,
+    title,
+    {
+      genres: categories
+        ? categories.split(',').map(g => g.trim())
+        : [],
+      background: preview ? 'https:' + preview : null,
+      poster: preview ? 'https:' + preview : null,
+      description: title
+    }
+  );
+
+  /* =========================
+     STREAMS (robust mapping)
+  ========================= */
+
+  const streamKeys = [
+    'video_alt_url5',
+    'video_alt_url4',
+    'video_alt_url3',
+    'video_alt_url2',
+    'video_alt_url'
+  ];
+
+  const result = { metaResponse };
+
+  streamKeys.forEach(key => {
+    if (data[key]) {
+      result[key] = data[key];
+      result[key + '_text'] =
+        data[key + '_text'] ||
+        key.replace('video_alt_url', '') + 'p';
+    }
+  });
+
+  return result;
+}
 
   /* =========================
      UTILS
