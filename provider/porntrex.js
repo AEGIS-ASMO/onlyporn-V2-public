@@ -121,9 +121,8 @@ class PorntrexProvider extends Provider {
   ========================= */
 
   async getMetadata(args) {
-    return super.getMetadata(args)
-      .then(meta => meta.metaResponse);
-  }
+  return super.getMetadata(args);
+}
 
   /* =========================
      PARSER
@@ -155,38 +154,69 @@ class PorntrexProvider extends Provider {
   );
 
   // 🔥 extract streams directly
-  const fileMatches =
-  html.match(/\/get_file\/[^"' ]+/g) || [];
+  // 🔥 extract streams from kt_player config (REAL SOURCE)
 
-const htmlMatches =
-  html.match(/https?:\/\/[^"' ]+\.mp4[^"' ]*/g) || [];
+const playerMatch = html.match(
+  /kt_player\s*\(\s*['"][^'"]+['"]\s*,\s*(\{[\s\S]*?\})\s*\)/
+);
 
-const all = [...fileMatches, ...htmlMatches]
-  .map(u =>
-    u.startsWith('http')
-      ? u
-      : `https://www.porntrex.com${u}`
-  );
+if (!playerMatch) {
+  logger.warn('Porntrex: no kt_player config found');
+  return { metaResponse };
+}
 
-const unique = [...new Set(all)]
-  .sort((a, b) => {
-    const qa = parseInt(a.match(/(\d{3,4})p/)?.[1] || 0);
-    const qb = parseInt(b.match(/(\d{3,4})p/)?.[1] || 0);
-    return qb - qa;
+const raw = playerMatch[1];
+
+// extract only stream URLs (no JSON parsing)
+const streamRegex = /video_alt_url(\d*)\s*:\s*'([^']+)'/g;
+
+const qualityMap = {
+  '': '480p',
+  '2': '720p',
+  '3': '1080p',
+  '4': '1440p',
+  '5': '2160p'
+};
+
+let match;
+const streams = [];
+
+while ((match = streamRegex.exec(raw)) !== null) {
+  const key = match[1];
+  let url = match[2];
+
+  if (url.startsWith('//')) {
+    url = 'https:' + url;
+  }
+
+  streams.push({
+    url,
+    quality: qualityMap[key] || '480p'
   });
+}
 
-const result = { metaResponse };
+if (!streams.length) {
+  logger.warn('Porntrex: no streams found');
+  return { metaResponse };
+}
 
-unique.forEach((url, i) => {
-  result[`stream_${i}`] = url;
-
-  const qualityMatch = url.match(/(\d{3,4})p/);
-  result[`stream_${i}_text`] = qualityMatch
-    ? qualityMatch[1] + 'p'
-    : 'HD';
+streams.sort((a, b) => {
+  const qa = parseInt(a.quality) || 0;
+  const qb = parseInt(b.quality) || 0;
+  return qb - qa;
 });
 
-  return result;
+return {
+  metaResponse,
+  streams: streams.map(s => ({
+    type: 'movie',
+    url: s.url,
+    name: s.quality,
+    behaviorHints: {
+      notWebReady: false
+    }
+  }))
+};
 } 
 }
 module.exports = PorntrexProvider.create;
