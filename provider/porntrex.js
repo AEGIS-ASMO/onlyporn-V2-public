@@ -155,14 +155,18 @@ class PorntrexProvider extends Provider {
   );
 
   // 🔥 extract streams directly
-  const htmlMatches = html.match(/get_file\/[^"' ]+\.mp4[^"' ]*/g) || [];
+  const fileMatches =
+  html.match(/\/get_file\/[^"' ]+/g) || [];
 
-const jsMatches =
-  (html.match(/https?:\/\/[^"' ]+\.mp4[^"' ]*/g) || []);
+const htmlMatches =
+  html.match(/https?:\/\/[^"' ]+\.mp4[^"' ]*/g) || [];
 
-const all = [...htmlMatches, ...jsMatches]
-  .map(u => u.startsWith('http') ? u : `https://www.porntrex.com/${u}`)
-  .filter(u => u.includes('.mp4'));
+const all = [...fileMatches, ...htmlMatches]
+  .map(u =>
+    u.startsWith('http')
+      ? u
+      : `https://www.porntrex.com${u}`
+  );
 
 const unique = [...new Set(all)]
   .sort((a, b) => {
@@ -173,7 +177,7 @@ const unique = [...new Set(all)]
 
 const result = { metaResponse };
 
-sorted.forEach((url, i) => {
+unique.forEach((url, i) => {
   result[`stream_${i}`] = url;
 
   const qualityMatch = url.match(/(\d{3,4})p/);
