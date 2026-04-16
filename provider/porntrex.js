@@ -157,100 +157,28 @@ class PorntrexProvider extends Provider {
   // 🔥 extract streams directly
   const matches = html.match(/https?:\/\/[^"' ]+\.mp4[^"' ]*/g) || [];
 
-  const unique = [...new Set(matches)];
+const unique = [...new Set(matches)].filter(url =>
+  url.includes('/videos/') || url.includes('cdntrex')
+);
 
-  const result = { metaResponse };
+const sorted = unique.sort((a, b) => {
+  const qa = parseInt(a.match(/(\d{3,4})p/)?.[1] || 0);
+  const qb = parseInt(b.match(/(\d{3,4})p/)?.[1] || 0);
+  return qb - qa;
+});
 
-  unique.forEach((url, i) => {
-    result[`stream_${i}`] = url;
-    result[`stream_${i}_text`] = `${i + 1}`;
-  });
+const result = { metaResponse };
 
-  return result;
-}
+sorted.forEach((url, i) => {
+  result[`stream_${i}`] = url;
 
-  /* =========================
-     EXTRACT FIELDS
-  ========================= */
-
-  const title =
-    data.video_title ||
-    data.title ||
-    'Video';
-
-  const categories =
-    data.video_categories ||
-    data.categories ||
-    '';
-
-  const preview =
-    data.preview_url ||
-    data.preview ||
-    null;
-
-  /* =========================
-     META
-  ========================= */
-
-  const metaResponse = new meta.MetaResponse(
-    id,
-    Provider.TYPE,
-    title,
-    {
-      genres: categories
-        ? categories.split(',').map(g => g.trim())
-        : [],
-      background: preview ? 'https:' + preview : null,
-      poster: preview ? 'https:' + preview : null,
-      description: title
-    }
-  );
-
-  /* =========================
-     STREAMS (robust mapping)
-  ========================= */
-
-  const streamKeys = [
-    'video_alt_url5',
-    'video_alt_url4',
-    'video_alt_url3',
-    'video_alt_url2',
-    'video_alt_url'
-  ];
-
-  const result = { metaResponse };
-
-  streamKeys.forEach(key => {
-    if (data[key]) {
-      result[key] = data[key];
-      result[key + '_text'] =
-        data[key + '_text'] ||
-        key.replace('video_alt_url', '') + 'p';
-    }
-  });
+  const qualityMatch = url.match(/(\d{3,4})p/);
+  result[`stream_${i}_text`] = qualityMatch
+    ? qualityMatch[1] + 'p'
+    : 'HD';
+});
 
   return result;
-}
-
-
-
-  /* =========================
-     UTILS
-  ========================= */
-
-  fixLooseJson(str) {
-  let json = str.trim();
-
-  // remove trailing semicolon
-  json = json.replace(/;$/, '');
-
-  // wrap keys ONLY if they are at object level (safe)
-  json = json.replace(/([{,]\s*)([a-zA-Z0-9_]+)\s*:/g, '$1"$2":');
-
-  // replace single quotes with double quotes
-  json = json.replace(/:\s*'([^']*)'/g, ': "$1"');
-
-  return json;
-}
+} 
 }
 module.exports = PorntrexProvider.create;
