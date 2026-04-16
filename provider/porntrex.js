@@ -17,13 +17,31 @@ class PorntrexProvider extends Provider {
      URL HANDLERS
   ========================= */
 
-  getInitialUrl() {
+  getInitialUrl(catalogId) {
+    if (!catalogId) {
+      return `${this.baseUrl}latest-updates/`;
+    }
+
+    if (catalogId.includes('top-rated')) {
+      return `${this.baseUrl}top-rated/`;
+    }
+
+    if (catalogId.includes('most-popular')) {
+      return `${this.baseUrl}most-popular/`;
+    }
+
+    // fallback
     return `${this.baseUrl}latest-updates/`;
   }
 
   handleSearch({ extra: { search } }) {
+    if (!search) {
+      return `${this.baseUrl}latest-updates/`;
+    }
+
     const slug = search
       .toLowerCase()
+      .trim()
       .replace(/[^a-z0-9\s-]/g, '')
       .replace(/\s+/g, '-');
 
@@ -38,8 +56,15 @@ class PorntrexProvider extends Provider {
   }
 
   handlePagination(url, { extra: { skip } }) {
-    const page = Math.floor(skip / this.perPage);
-    return page === 0 ? url : `${url}${page}/`;
+    const page = Math.floor(skip / this.perPage) + 1;
+
+    // page 1 = base URL
+    if (page <= 1) return url;
+
+    // ensure trailing slash
+    if (!url.endsWith('/')) url += '/';
+
+    return `${url}${page}/`;
   }
 
   /* =========================
@@ -59,7 +84,6 @@ class PorntrexProvider extends Provider {
       if (!href) return;
 
       const id = new URL(href, this.baseUrl).href;
-
       if (seen.has(id)) return;
       seen.add(id);
 
@@ -70,7 +94,7 @@ class PorntrexProvider extends Provider {
         $img.attr('data-srcset')?.split(',')[0]?.split(' ')[0] ||
         $img.attr('src');
 
-      if (poster && !poster.startsWith('http')) {
+      if (poster && poster.startsWith('//')) {
         poster = 'https:' + poster;
       }
 
@@ -140,6 +164,10 @@ class PorntrexProvider extends Provider {
       video_alt_url_text,
     } = data;
 
+    const image = preview_url
+      ? (preview_url.startsWith('//') ? 'https:' + preview_url : preview_url)
+      : null;
+
     const metaResponse = new meta.MetaResponse(
       id,
       Provider.TYPE,
@@ -148,8 +176,8 @@ class PorntrexProvider extends Provider {
         genres: video_categories
           ? video_categories.split(',').map(g => g.trim())
           : [],
-        background: preview_url ? 'https:' + preview_url : null,
-        poster: preview_url ? 'https:' + preview_url : null,
+        background: image,
+        poster: image,
         description: video_title || ''
       }
     );
