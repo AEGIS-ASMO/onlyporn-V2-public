@@ -249,5 +249,5 @@ logger.debug(html.slice(0, 2000), 'HTML SAMPLE');
 
   return json;
 }
-
+}
 module.exports = PorntrexProvider.create;
