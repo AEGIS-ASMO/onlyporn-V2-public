@@ -33,6 +33,31 @@ const resolvePoster = (url) => {
 };
 
 /* =========================
+   🔥 XNXX THUMB HELPERS
+========================= */
+
+// upgrades CDN quality (from header.static.js logic)
+const upgradeThumbQuality = (url) => {
+  if (!url) return url;
+
+  return url
+    .replace(/\/thumbs169xnxx\//g, '/thumbs169ll/')
+    .replace(/\/thumbs169\//g, '/thumbs169ll/')
+    .replace(/\/thumbs\//g, '/thumbs169ll/');
+};
+
+// resolves THUMBNUM like site JS does
+const resolveThumbNum = (url) => {
+  if (!url) return url;
+
+  const frame = Math.floor(Math.random() * 30) + 1;
+
+  return url
+    .replace(/THUMBNUM/g, frame)
+    .replace(/\.[0-9]+\.jpg/, `.${frame}.jpg`);
+};
+
+/* =========================
    CACHE
 ========================= */
 const htmlCache = new Map();
@@ -230,14 +255,21 @@ if (thumb) {
   thumb = thumb.replace(/_(\d+)_t\.jpg$/, (_, n) => {
     const num = parseInt(n, 10);
 
-    // bump low frames
-    if (num < 10) return '_15_t.jpg';
-
     return `_${num}_t.jpg`;
   });
 }
 
+// 🔥 STEP 1: normalize
 thumb = resolvePoster(thumb);
+
+// 🔥 STEP 2: apply XNXX runtime logic
+thumb = resolveThumbNum(thumb);
+
+// 🔥 STEP 3: upgrade CDN quality (IMPORTANT)
+thumb = upgradeThumbQuality(thumb);
+
+// 🔥 final safety
+thumb = thumb || DEFAULT_POSTER;
 
 
       let titleRaw =
