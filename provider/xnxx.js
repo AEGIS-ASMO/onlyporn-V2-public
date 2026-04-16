@@ -191,7 +191,7 @@ class XnxxProvider extends Provider {
       if (!href || !href.startsWith('/video')) return;
 
       let id = new URL(href, this.baseUrl).href;
-id = id.split('?')[0];
+
 
 // 🔥 CLEAN BAD URLS
 id = id
@@ -202,8 +202,8 @@ id = id
       if (seen.has(id)) return;
       seen.add(id);
 
-      const parent = $(el).closest('div.thumb-block');
-      const img = parent.find('img').first();
+      const parent = $(el).closest('.thumb-block');
+const img = parent.find('img').first();
 
       let thumb =
   img.attr('data-src') ||
@@ -250,22 +250,13 @@ if (thumb && thumb.includes('lightbox-blank')) {
 // ✅ normalize
 thumb = normalizeUrl(thumb);
 
-// ✅ Upgrade low-quality frames (fix xn_1_t → xn_15_t)
-if (thumb) {
-  thumb = thumb.replace(/_(\d+)_t\.jpg$/, (_, n) => {
-    const num = parseInt(n, 10);
 
-    return `_${num}_t.jpg`;
-  });
-}
-
-// 🔥 STEP 1: normalize
 thumb = resolvePoster(thumb);
 
-// 🔥 STEP 2: apply XNXX runtime logic
-thumb = resolveThumbNum(thumb);
+if (thumb.includes('THUMBNUM') || /\.\d+\.jpg/.test(thumb)) {
+  thumb = resolveThumbNum(thumb);
+}
 
-// 🔥 STEP 3: upgrade CDN quality (IMPORTANT)
 thumb = upgradeThumbQuality(thumb);
 
 // 🔥 final safety
@@ -280,6 +271,7 @@ let titleRaw =
   img.attr('alt') ||
   $(el).attr('title') ||
   'Video';
+titleRaw = titleRaw.replace(/\s+/g, ' ').trim();
 
       metadatas.push(
         new meta.MetaPreview(
@@ -458,12 +450,13 @@ background = resolvePoster(background);
         let finalUrl = s.url;
 
         if (!s.url.startsWith('http') && metaData.videoPageUrl) {
-          const base = metaData.videoPageUrl.substring(
-            0,
-            metaData.videoPageUrl.lastIndexOf('/') + 1
-          );
-          finalUrl = base + s.url;
-        }
+  const base = metaData.videoPageUrl.substring(
+    0,
+    metaData.videoPageUrl.lastIndexOf('/') + 1
+  );
+
+  finalUrl = base + s.url.replace(/^\/+/, '');
+}
 
         return {
           ...s,
