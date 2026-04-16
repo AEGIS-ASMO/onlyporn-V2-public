@@ -9,6 +9,25 @@ class PorntrexProvider extends Provider {
     super('https://www.porntrex.com/', 'porntrex', 85);
   }
 
+async fetchHtml(url) {
+  return super.fetchHtml(url, {
+    headers: {
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
+
+      'Accept':
+        'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+
+      'Accept-Language': 'en-US,en;q=0.9',
+
+      'Referer': 'https://www.porntrex.com/',
+
+      // 🔥 THIS UNLOCKS CONTENT
+      'Cookie': 'kt_tcookie=1; confirmed=true'
+    }
+  });
+}
+
   static create() {
     return new PorntrexProvider();
   }
@@ -121,7 +140,9 @@ class PorntrexProvider extends Provider {
   ========================= */
 
   async getMetadata(args) {
-  return super.getMetadata(args);
+  const html = await this.fetchHtml(args.id);
+  const parsed = this.parseVideoPage({ id: args.id, html });
+  return parsed.metaResponse;
 }
 
   /* =========================
@@ -131,16 +152,25 @@ class PorntrexProvider extends Provider {
   parseVideoPage({ id, html }) {
   const $ = load(html);
 
+  /* =========================
+     META (ROBUST)
+  ========================= */
+
   const title =
     $('meta[property="og:title"]').attr('content') ||
     $('title').text().trim() ||
     'Video';
 
   const description =
-    $('meta[name="description"]').attr('content') || title;
+    $('meta[name="description"]').attr('content') ||
+    title;
 
-  const poster =
+  let poster =
     $('meta[property="og:image"]').attr('content');
+
+  if (poster && poster.startsWith('//')) {
+    poster = 'https:' + poster;
+  }
 
   const metaResponse = new meta.MetaResponse(
     id,
@@ -149,74 +179,107 @@ class PorntrexProvider extends Provider {
     {
       description,
       poster,
-      background: poster
+      background: poster,
+      genres: []
     }
   );
 
-  // 🔥 extract streams directly
-  // 🔥 extract streams from kt_player config (REAL SOURCE)
+  /* =========================
+     STREAM EXTRACTION (PRIMARY)
+  ========================= */
 
-const playerMatch = html.match(
-  /kt_player\s*\(\s*['"][^'"]+['"]\s*,\s*(\{[\s\S]*?\})\s*\)/
-);
+  const playerMatch = html.match(
+    /kt_player\s*\(\s*['"][^'"]+['"]\s*,\s*(\{[\s\S]*?\})\s*\)/
+  );
 
-if (!playerMatch) {
-  logger.warn('Porntrex: no kt_player config found');
-  return { metaResponse };
-}
+  const streams = [];
 
-const raw = playerMatch[1];
+  if (playerMatch) {
+    const raw = playerMatch[1];
 
-// extract only stream URLs (no JSON parsing)
-const streamRegex = /video_alt_url(\d*)\s*:\s*'([^']+)'/g;
+    const streamRegex = /video_alt_url(\d*)\s*:\s*'([^']+)'/g;
 
-const qualityMap = {
-  '': '480p',
-  '2': '720p',
-  '3': '1080p',
-  '4': '1440p',
-  '5': '2160p'
-};
+    const qualityMap = {
+      '': '480p',
+      '2': '720p',
+      '3': '1080p',
+      '4': '1440p',
+      '5': '2160p'
+    };
 
-let match;
-const streams = [];
+    let match;
 
-while ((match = streamRegex.exec(raw)) !== null) {
-  const key = match[1];
-  let url = match[2];
+    while ((match = streamRegex.exec(raw)) !== null) {
+      const key = match[1];
+      let url = match[2];
 
-  if (url.startsWith('//')) {
-    url = 'https:' + url;
+      if (url.startsWith('//')) {
+        url = 'https:' + url;
+      }
+
+      streams.push({
+        url,
+        quality: qualityMap[key] || '480p'
+      });
+    }
   }
 
-  streams.push({
-    url,
-    quality: qualityMap[key] || '480p'
+  /* =========================
+     FALLBACK (MP4 SCRAPE)
+  ========================= */
+
+  if (!streams.length) {
+    const matches =
+      html.match(/https?:\/\/[^"' ]+\.mp4[^"' ]*/g) || [];
+
+    const unique = [...new Set(matches)];
+
+    unique.forEach((url) => {
+      const qualityMatch = url.match(/(\d{3,4})p/);
+
+      streams.push({
+        url,
+        quality: qualityMatch
+          ? qualityMatch[1] + 'p'
+          : 'HD'
+      });
+    });
+  }
+
+  /* =========================
+     FINAL CHECK
+  ========================= */
+
+  if (!streams.length) {
+    logger.warn('Porntrex: no streams found at all');
+    return { metaResponse };
+  }
+
+  /* =========================
+     SORT STREAMS
+  ========================= */
+
+  streams.sort((a, b) => {
+    const qa = parseInt(a.quality) || 0;
+    const qb = parseInt(b.quality) || 0;
+    return qb - qa;
   });
+
+  /* =========================
+     RETURN STREAMS
+  ========================= */
+
+  return {
+    metaResponse,
+    streams: streams.map(s => ({
+      type: 'movie',
+      url: s.url,
+      name: s.quality,
+      behaviorHints: {
+        notWebReady: false
+      }
+    }))
+  };
 }
-
-if (!streams.length) {
-  logger.warn('Porntrex: no streams found');
-  return { metaResponse };
-}
-
-streams.sort((a, b) => {
-  const qa = parseInt(a.quality) || 0;
-  const qb = parseInt(b.quality) || 0;
-  return qb - qa;
-});
-
-return {
-  metaResponse,
-  streams: streams.map(s => ({
-    type: 'movie',
-    url: s.url,
-    name: s.quality,
-    behaviorHints: {
-      notWebReady: false
-    }
-  }))
-};
-} 
 }
 module.exports = PorntrexProvider.create;
