@@ -236,15 +236,18 @@ logger.debug(html.slice(0, 2000), 'HTML SAMPLE');
   ========================= */
 
   fixLooseJson(str) {
-    let json = str.trim();
+  let json = str.trim();
 
-    json = json.replace(/^"(.*)"$/, '$1');
-    json = json.replace(/'/g, '"');
-    json = json.replace(/(\w+)\s*:/g, '"$1":');
-    json = json.replace(/:\s*'([^']*)'/g, ': "$1"');
+  // remove trailing semicolon
+  json = json.replace(/;$/, '');
 
-    return json;
-  }
+  // wrap keys ONLY if they are at object level (safe)
+  json = json.replace(/([{,]\s*)([a-zA-Z0-9_]+)\s*:/g, '$1"$2":');
+
+  // replace single quotes with double quotes
+  json = json.replace(/:\s*'([^']*)'/g, ': "$1"');
+
+  return json;
 }
 
 module.exports = PorntrexProvider.create;
