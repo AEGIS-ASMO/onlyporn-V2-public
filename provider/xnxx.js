@@ -272,10 +272,14 @@ thumb = upgradeThumbQuality(thumb);
 thumb = thumb || DEFAULT_POSTER;
 
 
-      let titleRaw =
-        img.attr('alt') ||
-        $(el).attr('title') ||
-        'Video';
+      const titleAnchor = parent.find('.thumb-under p > a').first();
+
+let titleRaw =
+  titleAnchor.text().trim() ||   // ✅ PRIMARY (real title)
+  titleAnchor.attr('title') ||   // fallback
+  img.attr('alt') ||
+  $(el).attr('title') ||
+  'Video';
 
       metadatas.push(
         new meta.MetaPreview(
