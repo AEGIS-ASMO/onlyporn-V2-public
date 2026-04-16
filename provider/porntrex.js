@@ -230,7 +230,7 @@ async resolveStream(url) {
     let match;
 
     while ((match = streamRegex.exec(raw)) !== null) {
-      const key = match[1];
+      const key = match[1] || '';
       let url = match[2];
 
       if (url.startsWith('//')) {
@@ -238,9 +238,9 @@ async resolveStream(url) {
       }
 
       streams.push({
-        url,
-        quality: qualityMap[key] || '480p'
-      });
+  url,
+  quality: qualityMap[key] || '480p'
+});
     }
   }
 
@@ -255,15 +255,24 @@ async resolveStream(url) {
     const unique = [...new Set(matches)];
 
     unique.forEach((url) => {
-      const qualityMatch = url.match(/(\d{3,4})p/);
+  const qualityMatch = url.match(/(\d{3,4})p/);
 
-      streams.push({
-        url,
-        quality: qualityMatch
-          ? qualityMatch[1] + 'p'
-          : 'HD'
-      });
-    });
+  let quality;
+
+  if (qualityMatch) {
+    quality = qualityMatch[1] + 'p';
+  } else if (url.includes('.mp4')) {
+    // 🔥 base file ALWAYS = 480p
+    quality = '480p';
+  } else {
+    quality = 'HD';
+  }
+
+  streams.push({
+    url,
+    quality
+  });
+});
   }
 
   /* =========================
