@@ -2,7 +2,6 @@ const { toCatalog } = require('./utils');
 const catalog = require('./porntrex.json');
 const segments = [
   'Latest Updates',
-  'Most Popular',
   'Top Rated',
 ];
 
