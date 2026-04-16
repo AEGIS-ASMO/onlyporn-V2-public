@@ -130,56 +130,43 @@ class PorntrexProvider extends Provider {
   ========================= */
 
   parseVideoPage({ id, html }) {
+  const $ = load(html);
 
-logger.debug(html.slice(0, 2000), 'HTML SAMPLE');
+  const title =
+    $('meta[property="og:title"]').attr('content') ||
+    $('title').text().trim() ||
+    'Video';
 
-  let data = null;
+  const description =
+    $('meta[name="description"]').attr('content') || title;
 
-  /* =========================
-     TRY 1: flashvars (old)
-  ========================= */
-  let match = html.match(/var\s+flashvars\s*=\s*(\{[\s\S]*?\});/);
+  const poster =
+    $('meta[property="og:image"]').attr('content');
 
-  /* =========================
-     TRY 2: window.flashvars
-  ========================= */
-  if (!match) {
-    match = html.match(/window\.flashvars\s*=\s*(\{[\s\S]*?\});/);
-  }
+  const metaResponse = new meta.MetaResponse(
+    id,
+    Provider.TYPE,
+    title,
+    {
+      description,
+      poster,
+      background: poster
+    }
+  );
 
-  /* =========================
-     TRY 3: kt_player config
-  ========================= */
-  if (!match) {
-    match = html.match(/kt_player\s*\(\s*['"][^'"]+['"]\s*,\s*(\{[\s\S]*?\})\s*\)/);
-  }
+  // 🔥 extract streams directly
+  const matches = html.match(/https?:\/\/[^"' ]+\.mp4[^"' ]*/g) || [];
 
-  if (!match || !match[1]) {
-    logger.warn('Porntrex: no player data found');
-    return {};
-  }
+  const unique = [...new Set(matches)];
 
-  let raw = match[1];
+  const result = { metaResponse };
 
-logger.debug(raw.slice(0, 500), 'RAW PLAYER DATA');
+  unique.forEach((url, i) => {
+    result[`stream_${i}`] = url;
+    result[`stream_${i}_text`] = `${i + 1}`;
+  });
 
-let jsonStr = this.fixLooseJson(raw);
-
-logger.debug(jsonStr.slice(0, 500), 'FIXED JSON');
-
-try {
-  data = JSON.parse(jsonStr);
-} catch (e) {
-  logger.warn({ error: e.message }, 'Porntrex: JSON parse failed');
-
-  // 🔥 LAST RESORT: eval (safe-ish because it's site data)
-  try {
-    data = Function('"use strict";return (' + raw + ')')();
-    logger.debug('Porntrex: parsed via eval fallback');
-  } catch (e2) {
-    logger.warn('Porntrex: eval parse also failed');
-    return {};
-  }
+  return result;
 }
 
   /* =========================
