@@ -32,7 +32,7 @@ async resolveStream(url) {
   try {
     const res = await fetch(url, {
       method: 'GET',
-      redirect: 'manual',
+      redirect: 'follow', // ✅ IMPORTANT
       headers: {
         'User-Agent': 'Mozilla/5.0',
         'Referer': 'https://www.porntrex.com/',
@@ -40,16 +40,8 @@ async resolveStream(url) {
       }
     });
 
-    const location = res.headers.get('location');
+    return res.url; // ✅ FINAL CDN URL
 
-    return location || url;
-  } catch (e) {
-    logger.warn({ error: e.message }, 'Stream resolve failed');
-    return null;
-  }
-}
-
-    return res.url; // 🔥 FINAL CDN URL
   } catch (e) {
     logger.warn({ error: e.message }, 'Stream resolve failed');
     return null;
