@@ -129,13 +129,25 @@ async resolveStream(url) {
       const $img = $a.find('img');
 
       let poster =
-        $img.attr('data-src') ||
-        $img.attr('data-srcset')?.split(',')[0]?.split(' ')[0] ||
-        $img.attr('src');
+  $('meta[property="og:image"]').attr('content');
 
-      if (poster && poster.startsWith('//')) {
-        poster = 'https:' + poster;
-      }
+// 🔥 Extract video ID from URL
+const idMatch = id.match(/\/video\/(\d+)\//);
+const videoId = idMatch ? idMatch[1] : null;
+
+if (videoId) {
+  const bucket = Math.floor(videoId / 1000) * 1000;
+
+  const highQualityPoster =
+    `https://ptx.cdntrex.com/contents/videos_screenshots/${bucket}/${videoId}/preview.mp4.jpg`;
+
+  poster = highQualityPoster;
+}
+
+// fallback safety
+if (poster && poster.startsWith('//')) {
+  poster = 'https:' + poster;
+}
 
       const title =
         ($img.attr('alt') || 'Video')
@@ -185,12 +197,26 @@ async resolveStream(url) {
     $('meta[name="description"]').attr('content') ||
     title;
 
-  let poster =
-    $('meta[property="og:image"]').attr('content');
+  // 🔥 Extract video ID from URL
+const idMatch = id.match(/\/video\/(\d+)\//);
+const videoId = idMatch ? parseInt(idMatch[1], 10) : null;
+
+let poster;
+
+if (videoId) {
+  const bucket = Math.floor(videoId / 1000) * 1000;
+
+  poster =
+    `https://ptx.cdntrex.com/contents/videos_screenshots/${bucket}/${videoId}/preview.mp4.jpg`;
+
+  logger.debug(poster, 'High quality poster');
+} else {
+  poster = $('meta[property="og:image"]').attr('content');
 
   if (poster && poster.startsWith('//')) {
     poster = 'https:' + poster;
   }
+}
 
   const metaResponse = new meta.MetaResponse(
     id,
