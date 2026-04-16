@@ -159,12 +159,28 @@ logger.debug(html.slice(0, 2000), 'HTML SAMPLE');
     return {};
   }
 
+  let raw = match[1];
+
+logger.debug(raw.slice(0, 500), 'RAW PLAYER DATA');
+
+let jsonStr = this.fixLooseJson(raw);
+
+logger.debug(jsonStr.slice(0, 500), 'FIXED JSON');
+
+try {
+  data = JSON.parse(jsonStr);
+} catch (e) {
+  logger.warn({ error: e.message }, 'Porntrex: JSON parse failed');
+
+  // 🔥 LAST RESORT: eval (safe-ish because it's site data)
   try {
-    data = JSON.parse(this.fixLooseJson(match[1]));
-  } catch (e) {
-    logger.warn('Porntrex: JSON parse failed');
+    data = Function('"use strict";return (' + raw + ')')();
+    logger.debug('Porntrex: parsed via eval fallback');
+  } catch (e2) {
+    logger.warn('Porntrex: eval parse also failed');
     return {};
   }
+}
 
   /* =========================
      EXTRACT FIELDS
