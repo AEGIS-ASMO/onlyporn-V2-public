@@ -7,7 +7,36 @@ class PorntrexProvider extends Provider {
       
   constructor() {      
     super('https://www.porntrex.com/', 'porntrex', 85);      
-  } 
+  }
+
+GENRE_MAP = {
+  'Most Popular': 'most-popular',
+  'Top Rated': 'top-rated',
+  '4K porn': '4k-porn',
+  'Gaping': 'gaping',
+  'Public': 'public',
+  'Amateur': 'amateur',
+  'Latina': 'latina',
+  'Anal': 'anal',
+  'Milf': 'milf',
+  'Swallow': 'swallow',
+  'Creampie': 'creampie',
+  'Fantasy': 'fantasy',
+  'Babe': 'babe',
+  'Teen': 'teen',
+  'Wife': 'wife',
+  'POV': 'pov',
+  'Shemale': 'shemale',
+  'Blowjob': 'blowjob',
+  'Compilation': 'compilation',
+  'Deepthroat': 'deepthroat',
+  'Massage': 'massage',
+  'Japanese': 'japanese',
+  'Asian': 'asian',
+  'Cuckold': 'cuckold',
+  'Hentai': 'hentai',
+  'Celebrities': 'celebrities'
+}; 
 
 extractVideoId(url) {
   const match = url.match(/\/video\/(\d+)\//);
@@ -95,41 +124,32 @@ async resolveStream(url) {
     return `${this.baseUrl}latest-updates/`;      
   }      
       
-  handleSearch({ extra: { search } }) {      
-    if (!search) {      
-      return `${this.baseUrl}latest-updates/`;      
-    }      
-      
-    const slug = search      
-      .toLowerCase()      
-      .trim()      
-      .replace(/[^a-z0-9\s-]/g, '')      
-      .replace(/\s+/g, '-');      
-      
-    return `${this.baseUrl}categories/${slug}/`;      
-  }      
+  handleSearch() {
+  // 🚫 Completely ignore search → fallback to safe page
+  return `${this.baseUrl}latest-updates/`;
+}      
       
   handleGenre(args) {
-  const genre = args.extra.genre;
+  const input = (args.extra.genre || '').trim();
 
-  if (!genre) {
-    return this.getInitialUrl();
-  }
+  const slug = this.GENRE_MAP[input];
 
-  // 🔥 special routes (NOT categories)
-  if (genre === 'top-rated') {
+  // 🚫 Block EVERYTHING not explicitly allowed
+  if (!slug) {
+  return `${this.baseUrl}latest-updates/`;
+}
+
+  // 🔥 special routes
+  if (slug === 'top-rated') {
     return `${this.baseUrl}top-rated/`;
   }
 
-  if (genre === 'most-popular') {
+  if (slug === 'most-popular') {
     return `${this.baseUrl}most-popular/`;
   }
 
   // ✅ normal categories
-  return this.handleSearch({
-    ...args,
-    extra: { search: genre }
-  });
+  return `${this.baseUrl}categories/${slug}/`;
 }      
       
   handlePagination(url, { extra: { skip } }) {      
