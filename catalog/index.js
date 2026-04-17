@@ -21,10 +21,10 @@ const catalogNames = [
 ];
 
 const catalogs = [
-  ...porntrexCatalogs,
   ...epornerCatalogs,
   ...xhamsterCatalogs,
   ...spankbangCatalogs,
+  porntrexCatalog,
   xvideosCatalog,
   xnxxCatalog
 ];
