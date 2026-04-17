@@ -325,30 +325,25 @@ if (videoId) {
      RETURN STREAMS
   ========================= */
 
-  const resolvedStreams = [];
+  const topStreams = streams.slice(0, 2);
 
-const topStreams = streams.slice(0, 2); // 🔥 limit
-
-for (const s of topStreams) {
-  const finalUrl = await this.resolveStream(s.url);
-  logger.debug(finalUrl, 'Resolved stream');
-
-  const final = finalUrl || s.url;
-
-  resolvedStreams.push({
+return {
+  metaResponse,
+  streams: topStreams.map(s => ({
     type: 'movie',
-    url: final,
+    url: s.url, // 🔥 use directly
     name: s.quality,
     behaviorHints: {
       notWebReady: false,
       proxyHeaders: {
         request: {
-          'Referer': 'https://www.porntrex.com/'
+          'Referer': 'https://www.porntrex.com/',
+          'Range': 'bytes=0-' // 🔥 CRITICAL for smooth playback
         }
       }
     }
-  });
-}
+  }))
+};
 
 return {
   metaResponse,
