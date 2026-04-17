@@ -109,12 +109,28 @@ async resolveStream(url) {
     return `${this.baseUrl}categories/${slug}/`;      
   }      
       
-  handleGenre(args) {      
-    return this.handleSearch({      
-      ...args,      
-      extra: { search: args.extra.genre }      
-    });      
-  }      
+  handleGenre(args) {
+  const genre = args.extra.genre;
+
+  if (!genre) {
+    return this.getInitialUrl();
+  }
+
+  // 🔥 special routes (NOT categories)
+  if (genre === 'top-rated') {
+    return `${this.baseUrl}top-rated/`;
+  }
+
+  if (genre === 'most-popular') {
+    return `${this.baseUrl}most-popular/`;
+  }
+
+  // ✅ normal categories
+  return this.handleSearch({
+    ...args,
+    extra: { search: genre }
+  });
+}      
       
   handlePagination(url, { extra: { skip } }) {      
     const page = Math.floor(skip / this.perPage) + 1;      
