@@ -31,16 +31,17 @@ async fetchHtml(url) {
 async resolveStream(url) {
   try {
     const res = await fetch(url, {
-      method: 'GET',
-      redirect: 'follow', // ✅ IMPORTANT
+      method: 'HEAD', // 🔥 IMPORTANT
+      redirect: 'follow',
       headers: {
         'User-Agent': 'Mozilla/5.0',
         'Referer': 'https://www.porntrex.com/',
-        'Cookie': 'kt_tcookie=1; confirmed=true'
+        'Cookie': 'kt_tcookie=1; confirmed=true',
+        'Range': 'bytes=0-' // 🔥 helps streaming
       }
     });
 
-    return res.url; // ✅ FINAL CDN URL
+    return res.url;
 
   } catch (e) {
     logger.warn({ error: e.message }, 'Stream resolve failed');
@@ -326,18 +327,25 @@ if (videoId) {
 
   const resolvedStreams = [];
 
-for (const s of streams) {
-  const finalUrl = await this.resolveStream(s.url);
-logger.debug(finalUrl, 'Resolved stream');
+const topStreams = streams.slice(0, 2); // 🔥 limit
 
-  if (!finalUrl) continue;
+for (const s of topStreams) {
+  const finalUrl = await this.resolveStream(s.url);
+  logger.debug(finalUrl, 'Resolved stream');
+
+  const final = finalUrl || s.url;
 
   resolvedStreams.push({
     type: 'movie',
-    url: finalUrl,
+    url: final,
     name: s.quality,
     behaviorHints: {
-      notWebReady: false
+      notWebReady: false,
+      proxyHeaders: {
+        request: {
+          'Referer': 'https://www.porntrex.com/'
+        }
+      }
     }
   });
 }
