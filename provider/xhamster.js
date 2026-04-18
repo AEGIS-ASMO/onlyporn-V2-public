@@ -60,6 +60,11 @@ class XhamsterProvider extends Provider {
       .replace(/[^a-z0-9-]/g, '');
   }
 
+getMode(catalogId = '') {
+  if (catalogId.toLowerCase().includes('best')) return 'best';
+  return 'trending';
+}
+
   async fetchHtml(url) {
     if (inFlight.has(url)) return inFlight.get(url);
 
@@ -94,32 +99,37 @@ class XhamsterProvider extends Provider {
     }
   }
 
-  getInitialUrl() {
-    return `${this.baseUrl}/newest`;
-  }
+  getInitialUrl(catalogId) {
+  const mode = this.getMode(catalogId);
+  return `${this.baseUrl}/${mode}`;
+}
 
   handleSearch({ extra: { search: keyword } }) {
     return `${this.baseUrl}/search/${encodeURIComponent(keyword)}/`;
   }
 
-  handleGenre({ extra: { genre } }) {
-    if (!genre) return this.getInitialUrl();
+  handleGenre({ id, extra: { genre } }) {
+  const mode = this.getMode(id);
 
-    if (pathMappings[genre]) {
-      return this.baseUrl + pathMappings[genre];
-    }
-
-    const slug = this.toSlug(genre);
-    return `${this.baseUrl}/categories/${slug}/newest`;
+  // special mapped paths (Best daily, yearly, etc)
+  if (pathMappings[genre]) {
+    return this.baseUrl + pathMappings[genre];
   }
+
+  if (!genre) return this.getInitialUrl(id);
+
+  const slug = this.toSlug(genre);
+
+  return `${this.baseUrl}/categories/${slug}/${mode}`;
+}
 
   handlePagination(url, { extra: { skip } }) {
-    const page = this.page(skip);
-    if (!page || page === '1') return url;
+  const page = this.page(skip);
+  if (!page || page === '1') return url.replace(/\/1\/?$/, '/');
 
-    const base = url.replace(/\/$/, '');
-    return `${base}/${page}/`;
-  }
+  const base = url.replace(/\/$/, '').replace(/\/\d+$/, '');
+  return `${base}/${page}/`;
+}
 
   async fetchCatalog(baseUrl, genreName) {
 
