@@ -109,10 +109,7 @@ class XhamsterProvider extends Provider {
     .replace(/[^a-z0-9-]/g, '');
 
   return `${this.baseUrl}/categories/${slug}/newest`;
-}  
-
-    return this.getInitialUrl(id);  
-  }  
+}   
 
   handlePagination(url, { extra: { skip } }) {  
     const page = this.page(skip);  
