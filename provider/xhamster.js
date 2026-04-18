@@ -61,8 +61,12 @@ class XhamsterProvider extends Provider {
   }
 
 getMode(catalogId = '') {
-  if (catalogId.toLowerCase().includes('best')) return 'best';
-  return 'trending';
+  const id = catalogId.toLowerCase();
+
+  if (id.includes('best')) return 'best';
+  if (id.includes('newest')) return 'newest';
+
+  return ''; // 🔥 trending = homepage
 }
 
   async fetchHtml(url) {
@@ -101,7 +105,10 @@ getMode(catalogId = '') {
 
   getInitialUrl(catalogId) {
   const mode = this.getMode(catalogId);
-  return `${this.baseUrl}/${mode}`;
+
+  return mode
+    ? `${this.baseUrl}/${mode}`
+    : this.baseUrl;
 }
 
   handleSearch({ extra: { search: keyword } }) {
@@ -111,7 +118,6 @@ getMode(catalogId = '') {
   handleGenre({ id, extra: { genre } }) {
   const mode = this.getMode(id);
 
-  // special mapped paths (Best daily, yearly, etc)
   if (pathMappings[genre]) {
     return this.baseUrl + pathMappings[genre];
   }
@@ -120,6 +126,12 @@ getMode(catalogId = '') {
 
   const slug = this.toSlug(genre);
 
+  // 🔥 trending (homepage-style categories)
+  if (!mode) {
+    return `${this.baseUrl}/categories/${slug}`;
+  }
+
+  // 🔥 newest + best
   return `${this.baseUrl}/categories/${slug}/${mode}`;
 }
 
