@@ -1,234 +1,166 @@
-const { load } = require('cheerio');  
-const logger = require('../logger');  
-const { meta } = require('../model');  
-const Provider = require('./provider');  
+const { load } = require('cheerio');
+const logger = require('../logger');
+const { meta } = require('../model');
+const Provider = require('./provider');
 
-const metaCache = new Map();  
-const META_TTL = 1000 * 60 * 10;  
+const metaCache = new Map();
+const META_TTL = 1000 * 60 * 10;
 
-const htmlCache = new Map();  
-const inFlight = new Map();  
-const HTML_TTL = 1000 * 60 * 5;  
+const htmlCache = new Map();
+const inFlight = new Map();
+const HTML_TTL = 1000 * 60 * 5;
 
-// ✅ NEW: catalog cache
 const catalogCache = new Map();
 const CATALOG_TTL = 1000 * 60 * 3;
 
-/* =========================  
-   delay + retry  
-========================= */  
-const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));  
+const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
-async function fetchWithRetry(instance, url, retries = 3) {  
-  for (let i = 0; i < retries; i++) {  
-    try {  
-      return await instance(url);  
-    } catch (err) {  
-      if (err.response?.status === 429) {  
-        logger.warn(`429 hit, retrying (${i + 1})...`);  
-        await delay(2000 * (i + 1) + Math.random() * 1000);  
-      } else {  
-        throw err;  
-      }  
-    }  
-  }  
-  throw new Error('Max retries reached');  
-}  
-
-const pathMappings = {  
-  'Best (Daily)': '/best/daily',  
-  'Best (Weekly)': '/best/weekly',  
-  'Best (Monthly)': '/best/monthly',  
-};  
-
-class XhamsterProvider extends Provider {  
-
-  constructor() {  
-    super('https://xhamster.com', 'xhamster', 40);  
-  }  
-
-  static create() {  
-    return new XhamsterProvider();  
-  }  
-
-  async fetchHtml(url) {  
-    if (inFlight.has(url)) return inFlight.get(url);  
-
-    const promise = (async () => {  
-      const cached = htmlCache.get(url);  
-      if (cached && Date.now() - cached.time < HTML_TTL) {  
-        return cached.data;  
-      }  
-
-      const html = await fetchWithRetry(  
-        (u) => super.fetchHtml(u, {  
-          headers: {  
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',  
-            'Accept': 'text/html,application/xhtml+xml',  
-            'Accept-Language': 'en-US,en;q=0.9',  
-            'Referer': 'https://xhamster.com/',  
-            'Cookie': 'x_content_preference_index=straight; parental-control=yes'  
-          }  
-        }),  
-        url  
-      );  
-
-      htmlCache.set(url, { data: html, time: Date.now() });  
-      return html;  
-    })();  
-
-    inFlight.set(url, promise);  
-
-    try {  
-      return await promise;  
-    } finally {  
-      inFlight.delete(url);  
-    }  
-  }  
-
-  getInitialUrl() {
-  return `${this.baseUrl}/newest`;
-}  
-
-  handleSearch({ extra: { search: keyword } }) {  
-    return `${this.baseUrl}/search/${encodeURIComponent(keyword)}/`;  
-  }  
-
-  handleGenre({ extra: { genre } }) {
-  if (!genre) return this.getInitialUrl();
-
-  // special mapped routes (best/daily etc)
-  if (pathMappings[genre]) {
-    return this.baseUrl + pathMappings[genre];
-  }
-
-  const slug = genre
-    .toLowerCase()
-    .replace(/\s+/g, '-')
-    .replace(/&/g, '')
-    .replace(/[^a-z0-9-]/g, '');
-
-  return `${this.baseUrl}/categories/${slug}/newest`;
-}   
-
-  handlePagination(url, { extra: { skip } }) {  
-    const page = this.page(skip);  
-    if (!page || page === '1') return url.replace(/\/1\/?$/, '/');  
-
-    try {  
-      const u = new URL(url);  
-      let pathname = u.pathname.replace(/\/$/, '');  
-      pathname = pathname.replace(/\/\d+$/, '');  
-      u.pathname = `${pathname}/${page}/`;  
-      return u.toString();  
-    } catch (e) {  
-      return `${url.replace(/\/$/, '')}/${page}/`;  
-    }  
-  }  
-
-  /* =========================  
-     🚀 FIXED: fast + cached + fallback  
-  ========================= */  
-  async fetchCatalog(baseUrl, genreName) {
-
-  const cacheKey = `${baseUrl}-${genreName}`;
-  const cached = catalogCache.get(cacheKey);
-
-  if (cached && Date.now() - cached.time < CATALOG_TTL) {
-    return cached.data;
-  }
-
-  const globalSeen = new Set();
-  let allVideos = [];
-
-  /* =========================
-     🔥 STEP 1: HTML FIRST (MAIN FIX)
-  ========================= */
-
-  try {
-    const html = await this.fetchHtml(baseUrl);
-    const htmlVideos = this.getCatalogMetas(html, globalSeen);
-
-    logger.warn(`HTML videos: ${htmlVideos.length}`);
-
-    allVideos.push(...htmlVideos);
-  } catch (err) {
-    logger.warn(`HTML fetch failed: ${err.message}`);
-  }
-
-  /* =========================
-     🔥 STEP 2: PAGINATE HTML
-  ========================= */
-
-  let page = 2;
-  const maxHtmlPages = 5;
-
-  while (allVideos.length < this.limit && page <= maxHtmlPages) {
+async function fetchWithRetry(instance, url, retries = 3) {
+  for (let i = 0; i < retries; i++) {
     try {
-      const pageUrl = `${baseUrl.replace(/\/$/, '')}/${page}/`;
-      const html = await this.fetchHtml(pageUrl);
-
-      const moreVideos = this.getCatalogMetas(html, globalSeen);
-
-      if (!moreVideos.length) break;
-
-      allVideos.push(...moreVideos);
-
-      logger.warn(`HTML page ${page}: ${moreVideos.length}`);
-
-      page++;
+      return await instance(url);
     } catch (err) {
-      logger.warn(`HTML page ${page} failed`);
-      break;
+      if (err.response?.status === 429) {
+        logger.debug(`429 retry (${i + 1})`);
+        await delay(2000 * (i + 1));
+      } else {
+        throw err;
+      }
     }
   }
+  throw new Error('Max retries reached');
+}
 
-  /* =========================
-     ⚡ STEP 3: API BACKFILL (OPTIONAL)
-  ========================= */
+const pathMappings = {
+  'Best (Daily)': '/best/daily',
+  'Best (Weekly)': '/best/weekly',
+  'Best (Monthly)': '/best/monthly',
+};
 
-  if (allVideos.length < this.limit && genreName) {
+class XhamsterProvider extends Provider {
 
-    const categorySlug = genreName
+  constructor() {
+    super('https://xhamster.com', 'xhamster', 40);
+  }
+
+  static create() {
+    return new XhamsterProvider();
+  }
+
+  toSlug(str) {
+    return str
       .toLowerCase()
       .replace(/\s+/g, '-')
       .replace(/&/g, '')
       .replace(/[^a-z0-9-]/g, '');
+  }
 
-    const size = 60;
-    const MAX_CONCURRENT = 2;
+  async fetchHtml(url) {
+    if (inFlight.has(url)) return inFlight.get(url);
 
-    for (let i = 0; i < 5; i += MAX_CONCURRENT) {
-
-      const batch = [];
-
-      for (let j = 0; j < MAX_CONCURRENT; j++) {
-        const offset = (i + j) * size;
-
-        const apiUrl = `https://xhamster.com/api/v4/videos?category=${categorySlug}&from=${offset}&size=${size}`;
-
-        batch.push(
-          fetch(apiUrl, {
-            headers: {
-              'User-Agent': 'Mozilla/5.0',
-              'Accept': 'application/json',
-              'Referer': baseUrl
-            }
-          })
-          .then(res => res.ok ? res.json() : null)
-          .catch(() => null)
-        );
+    const promise = (async () => {
+      const cached = htmlCache.get(url);
+      if (cached && Date.now() - cached.time < HTML_TTL) {
+        return cached.data;
       }
 
-      const results = await Promise.all(batch);
+      const html = await fetchWithRetry(
+        (u) => super.fetchHtml(u, {
+          headers: {
+            'User-Agent': 'Mozilla/5.0',
+            'Accept': 'text/html',
+            'Referer': 'https://xhamster.com/',
+            'Cookie': 'x_content_preference_index=straight; parental-control=yes'
+          }
+        }),
+        url
+      );
 
-      for (const json of results) {
-        const videos = json?.videos || [];
+      htmlCache.set(url, { data: html, time: Date.now() });
+      return html;
+    })();
 
-        for (const v of videos) {
+    inFlight.set(url, promise);
+
+    try {
+      return await promise;
+    } finally {
+      inFlight.delete(url);
+    }
+  }
+
+  getInitialUrl() {
+    return `${this.baseUrl}/newest`;
+  }
+
+  handleSearch({ extra: { search: keyword } }) {
+    return `${this.baseUrl}/search/${encodeURIComponent(keyword)}/`;
+  }
+
+  handleGenre({ extra: { genre } }) {
+    if (!genre) return this.getInitialUrl();
+
+    if (pathMappings[genre]) {
+      return this.baseUrl + pathMappings[genre];
+    }
+
+    const slug = this.toSlug(genre);
+    return `${this.baseUrl}/categories/${slug}/newest`;
+  }
+
+  handlePagination(url, { extra: { skip } }) {
+    const page = this.page(skip);
+    if (!page || page === '1') return url;
+
+    const base = url.replace(/\/$/, '');
+    return `${base}/${page}/`;
+  }
+
+  async fetchCatalog(baseUrl, genreName) {
+
+    const cacheKey = `${baseUrl}-${genreName}`;
+    const cached = catalogCache.get(cacheKey);
+
+    if (cached && Date.now() - cached.time < CATALOG_TTL) {
+      return cached.data;
+    }
+
+    const globalSeen = new Set();
+    let allVideos = [];
+
+    const base = baseUrl.replace(/\/$/, '');
+
+    // 🔥 PAGE 1
+    try {
+      const html = await this.fetchHtml(base);
+      const vids = this.getCatalogMetas(html, globalSeen);
+      allVideos.push(...vids);
+    } catch (e) {
+      logger.debug('HTML fetch failed');
+    }
+
+    // 🔥 PAGE 2 ONLY (max)
+    if (allVideos.length < this.limit) {
+      try {
+        const html = await this.fetchHtml(`${base}/2/`);
+        const vids = this.getCatalogMetas(html, globalSeen);
+        allVideos.push(...vids);
+      } catch {}
+    }
+
+    // ⚡ OPTIONAL API BACKFILL (only if very low results)
+    if (allVideos.length < 20 && genreName) {
+      const slug = this.toSlug(genreName);
+
+      try {
+        const apiUrl = `https://xhamster.com/api/v4/videos?category=${slug}&size=60`;
+        const res = await fetch(apiUrl);
+        const json = await res.json();
+
+        for (const v of json?.videos || []) {
           const url = v.url || v.pageURL;
 
-          if (!url || !v.title) continue;
+          if (!url || !url.includes('/videos/')) continue;
           if (globalSeen.has(url)) continue;
 
           allVideos.push(
@@ -236,8 +168,7 @@ class XhamsterProvider extends Provider {
               url,
               'movie',
               v.title,
-              v.thumbURL || v.thumb,
-              { videoPageUrl: url }
+              v.thumbURL || v.thumb
             )
           );
 
@@ -245,141 +176,105 @@ class XhamsterProvider extends Provider {
 
           if (allVideos.length >= this.limit) break;
         }
-      }
-
-      if (allVideos.length >= this.limit) break;
+      } catch {}
     }
+
+    const finalData = allVideos.slice(0, this.limit);
+
+    catalogCache.set(cacheKey, {
+      data: finalData,
+      time: Date.now()
+    });
+
+    return finalData;
   }
-
-  const finalData = allVideos.slice(0, this.limit);
-
-  catalogCache.set(cacheKey, {
-    data: finalData,
-    time: Date.now()
-  });
-
-  return finalData;
-}  
-
-  /* unchanged below */
 
   getCatalogMetas(html, seen = new Set()) {
-  if (!html || html.length < 1000) return [];
+    if (!html || html.length < 1000) return [];
 
-  logger.warn(`HTML length: ${html.length}`);
+    const metadataList = [];
 
-  const metadataList = [];
+    const match = html.match(/window\.initials\s*=\s*(\{.*?\});/s);
 
-  const match = html.match(/window\.initials\s*=\s*(\{.*?\});/s);
+    if (match) {
+      try {
+        const json = JSON.parse(match[1]);
+        const videos = [];
+        const visited = new WeakSet();
 
-  if (match) {
-    try {
-      const json = JSON.parse(match[1]);
-      const videos = [];
+        const extract = (obj, depth = 0) => {
+          if (!obj || typeof obj !== 'object') return;
+          if (depth > 6) return;
+          if (visited.has(obj)) return;
+          visited.add(obj);
 
-      /* =========================
-         🔥 OPTIMIZED DEEP SCAN
-         ========================= */
-
-      const visited = new WeakSet(); // prevent infinite loops
-
-      function extractVideos(obj, depth = 0) {
-        if (!obj || typeof obj !== 'object') return;
-
-        // 🔥 depth limit (prevents stack/CPU explosion)
-        if (depth > 8) return;
-
-        // 🔥 avoid revisiting same object
-        if (visited.has(obj)) return;
-        visited.add(obj);
-
-        if (Array.isArray(obj)) {
-          for (const item of obj) {
-            extractVideos(item, depth + 1);
+          if (Array.isArray(obj)) {
+            for (const i of obj) extract(i, depth + 1);
+            return;
           }
-          return;
+
+          if (
+            obj.pageURL &&
+            obj.title &&
+            (obj.imageURL || obj.thumbURL)
+          ) {
+            if (!obj.pageURL.includes('/videos/')) return;
+
+            videos.push(obj);
+            if (videos.length >= this.limit * 2) return;
+          }
+
+          for (const k in obj) extract(obj[k], depth + 1);
+        };
+
+        extract(json);
+
+        for (const v of videos) {
+          if (seen.has(v.pageURL)) continue;
+
+          let poster = v.thumbURL || v.imageURL;
+          if (poster && !poster.startsWith('http')) {
+            poster = this.baseUrl + poster;
+          }
+
+          metadataList.push(
+            new meta.MetaPreview(
+              v.pageURL,
+              'movie',
+              v.title,
+              poster
+            )
+          );
+
+          seen.add(v.pageURL);
         }
 
-        // 🔥 MAIN DETECTION (unchanged)
-        if (
-          obj.pageURL &&
-          obj.title &&
-          (obj.imageURL || obj.thumbURL || obj.previewImageURL)
-        ) {
-          videos.push(obj);
+        // ✅ STOP if JSON worked
+        if (metadataList.length) return metadataList;
 
-          // 🔥 EARLY STOP (BIG SPEED WIN)
-          if (videos.length >= 500) return;
-        }
-
-        // 🔥 traverse deeper (same logic, just safer)
-        for (const key in obj) {
-          extractVideos(obj[key], depth + 1);
-        }
-      }
-
-      extractVideos(json);
-
-      logger.warn(`videos extracted (deep): ${videos.length}`);
-
-      for (const v of videos) {
-        if (!v?.pageURL || !v?.title) continue;
-        if (seen.has(v.pageURL)) continue;
-
-        let poster =
-          v.thumbURL ||
-          v.imageURL ||
-          v.poster ||
-          v.previewImageURL;
-
-        if (poster && !poster.startsWith('http')) {
-          poster = this.baseUrl + poster;
-        }
-
-        metadataList.push(
-          new meta.MetaPreview(
-            v.pageURL,
-            'movie',
-            v.title,
-            poster,
-            { videoPageUrl: v.pageURL }
-          )
-        );
-
-        seen.add(v.pageURL);
-      }
-    } catch (e) {
-      logger.error('JSON parse failed', e);
+      } catch {}
     }
-  }
 
-  /* =========================
-     HTML fallback (UNCHANGED)
-     ========================= */
+    // 🔻 FALLBACK (only if JSON failed)
+    const $ = load(html);
 
-  const $ = load(html);
+    $('.thumb-list__item, .video-thumb').each((_, el) => {
+      const $a = $(el).find('a').first();
 
-  $('.thumb-list__item, .video-thumb, .thumb-list__item--video, .thumb-list__item--premium')
-    .each((_, element) => {
+      let url = $a.attr('href');
+      if (!url) return;
+      if (!url.includes('/videos/')) return;
 
-      const $e = $(element);
-      const $a = $e.find('a').first();
+      if (!url.startsWith('http')) url = this.baseUrl + url;
+      if (seen.has(url)) return;
 
-      let videoPageUrl = $a.attr('href');
-      if (!videoPageUrl) return;
-      if (videoPageUrl.includes('/ff/out') || videoPageUrl.includes('/moments/')) return;
-      if (!videoPageUrl.startsWith('http')) videoPageUrl = this.baseUrl + videoPageUrl;
-      if (seen.has(videoPageUrl)) return;
-
-      seen.add(videoPageUrl);
+      seen.add(url);
 
       const $img = $a.find('img').first();
 
       let poster =
         $img.attr('data-src') ||
-        $img.attr('data-original') ||
-        $img.attr('src') ||
-        $img.attr('data-preview');
+        $img.attr('src');
 
       if (poster && !poster.startsWith('http')) {
         poster = this.baseUrl + poster;
@@ -389,96 +284,81 @@ class XhamsterProvider extends Provider {
       if (!title) return;
 
       metadataList.push(
-        new meta.MetaPreview(
-          videoPageUrl,
-          'movie',
-          title,
-          poster,
-          { videoPageUrl }
-        )
+        new meta.MetaPreview(url, 'movie', title, poster)
       );
     });
 
-  return metadataList;
-}  
+    return metadataList;
+  }
 
-  async getMetadata(args) {  
-    logger.debug({ args }, 'getMetadata');  
+  async getMetadata(args) {
+    let { id } = args;
+    if (!id.startsWith('http')) id = this.baseUrl + id;
 
-    let { id } = args;  
-    if (!id.startsWith('http')) id = this.baseUrl + id;  
+    const cached = metaCache.get(id);
+    if (cached && Date.now() - cached.time < META_TTL) return cached.data;
 
-    const cached = metaCache.get(id);  
-    if (cached && Date.now() - cached.time < META_TTL) return cached.data;  
+    const html = await this.fetchHtml(id);
+    const data = this.parseVideoPage({ id, html });
 
-    const html = await this.fetchHtml(id);  
-    const data = this.parseVideoPage({ id, html });  
+    metaCache.set(id, { data, time: Date.now() });
+    return data;
+  }
 
-    metaCache.set(id, { data, time: Date.now() });  
-    return data;  
-  }  
+  parseVideoPage({ id, html }) {
+    const match =
+      html.match(/window\.initials\s*=\s*(\{.*?\});/) ||
+      html.match(/window\.initials\s*=\s*JSON\.parse\("(.+?)"\)/);
 
-  parseVideoPage({ id, html }) {  
-    let match = html.match(/window\.initials\s*=\s*(\{.*?\});/) || html.match(/window\.initials\s*=\s*JSON\.parse\("(.+?)"\)/);  
-    if (!match) return {};  
+    if (!match) return {};
 
-    let json;  
-    try {  
-      if (match[1].startsWith('{')) {  
-        json = JSON.parse(match[1]);  
-      } else {  
-        const decoded = match[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\');  
-        json = JSON.parse(decoded);  
-      }  
-    } catch (err) {  
-      logger.error(err);  
-      return {};  
-    }  
+    let json;
+    try {
+      if (match[1].startsWith('{')) {
+        json = JSON.parse(match[1]);
+      } else {
+        const decoded = match[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+        json = JSON.parse(decoded);
+      }
+    } catch {
+      return {};
+    }
 
-    const title = json?.videoEntity?.title || json?.videoModel?.title;  
-    const description = json?.videoModel?.description || title;  
-    const poster = json?.videoModel?.thumbURL;  
+    const title = json?.videoEntity?.title || json?.videoModel?.title;
+    const description = json?.videoModel?.description || title;
+    const poster = json?.videoModel?.thumbURL;
 
-    let streamUrl = null;  
-    const sources = json?.xplayerSettings?.sources || {};  
+    let streamUrl =
+      json?.xplayerSettings?.sources?.hls?.h264?.url ||
+      json?.xplayerSettings?.sources?.mp4?.high?.url;
 
-    if (sources?.hls?.av1?.url) streamUrl = sources.hls.av1.url;  
-    else if (sources?.hls?.h264?.url) streamUrl = sources.hls.h264.url;  
-    else if (sources?.mp4?.high?.url) streamUrl = sources.mp4.high.url;  
-    else if (sources?.mp4?.medium?.url) streamUrl = sources.mp4.medium.url;  
+    if (streamUrl && !streamUrl.startsWith('http')) streamUrl = null;
 
-    if (streamUrl && !streamUrl.startsWith('http')) streamUrl = null;  
-    if (streamUrl) streamUrl = streamUrl.replace(/\.\d{3,4}[ab]/g, '');  
+    return new meta.MetaResponse(
+      id,
+      Provider.TYPE,
+      title,
+      {
+        videoPageUrl: streamUrl,
+        description,
+        poster,
+        background: poster,
+        genres: []
+      }
+    );
+  }
 
-    const tags = json?.videoTagsListProps?.tags?.map(t => t.name).slice(0, 20) || [];  
-
-    if (!streamUrl) logger.warn("xHamster: no stream URL found");  
-
-    return new meta.MetaResponse(  
-      id,  
-      Provider.TYPE,  
-      title,  
-      {  
-        videoPageUrl: streamUrl,  
-        description,  
-        poster,  
-        background: poster,  
-        genres: tags,  
-      },  
-    );  
-  }  
-
-  transformStream(url, stream) {  
-    return {  
-      ...stream,  
-      url: url,  
-      headers: {  
-        Referer: 'https://xhamster.com/',  
-        Origin: 'https://xhamster.com',  
-        'User-Agent': 'Mozilla/5.0',  
-      },  
-    };  
-  }  
-}  
+  transformStream(url, stream) {
+    return {
+      ...stream,
+      url,
+      headers: {
+        Referer: 'https://xhamster.com/',
+        Origin: 'https://xhamster.com',
+        'User-Agent': 'Mozilla/5.0',
+      },
+    };
+  }
+}
 
 module.exports = XhamsterProvider.create;
