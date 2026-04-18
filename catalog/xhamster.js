@@ -1,8 +1,7 @@
 const { toCatalog } = require('./utils');        
 const catalog = require('./xhamster.json');        
 const segments = [        
-  'Trending',
-  'Newest',        
+  'Trending',        
   'Best',        
 ];        
         
