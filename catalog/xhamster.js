@@ -6,3 +6,5 @@ const segments = [
 ];        
         
 const catalogs = segments.map(segment => toCatalog(segment, catalog));
+
+module.exports = catalogs;
