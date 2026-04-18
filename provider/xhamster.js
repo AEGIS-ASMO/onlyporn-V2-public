@@ -86,32 +86,30 @@ class XhamsterProvider extends Provider {
     }  
   }  
 
-  getInitialUrl(catalogId) {  
-    let url = this.baseUrl;  
-    if (catalogId.includes('4k')) url += '/4k';  
-    return url + '/newest';  
-  }  
+  getInitialUrl() {
+  return `${this.baseUrl}/newest`;
+}  
 
   handleSearch({ extra: { search: keyword } }) {  
     return `${this.baseUrl}/search/${encodeURIComponent(keyword)}/`;  
   }  
 
-  handleGenre({ id, extra: { genre } }) {  
-    if (pathMappings[genre]) {  
-      let path = '';  
-      if (id.includes('4k')) path += '/4k';  
-      path += pathMappings[genre];  
-      return this.baseUrl + path;  
-    }  
+  handleGenre({ extra: { genre } }) {
+  if (!genre) return this.getInitialUrl();
 
-    if (genre) {  
-      const slug = genre  
-        .toLowerCase()  
-        .replace(/\s+/g, '-')  
-        .replace(/&/g, '')  
-        .replace(/[^a-z0-9-]/g, '');  
-      return `${this.baseUrl}/categories/${slug}`;  
-    }  
+  // special mapped routes (best/daily etc)
+  if (pathMappings[genre]) {
+    return this.baseUrl + pathMappings[genre];
+  }
+
+  const slug = genre
+    .toLowerCase()
+    .replace(/\s+/g, '-')
+    .replace(/&/g, '')
+    .replace(/[^a-z0-9-]/g, '');
+
+  return `${this.baseUrl}/categories/${slug}/newest`;
+}  
 
     return this.getInitialUrl(id);  
   }  
