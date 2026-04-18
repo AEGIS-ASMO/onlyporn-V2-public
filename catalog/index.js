@@ -1,7 +1,7 @@
 const shuffle = require('fisher-yates');
 const porntrexCatalog = require('./porntrex');
 const { spankbangCatalogs } = require('./spankbang');
-const xhamsterCatalog = require('./xhamster.json');
+const xhamsterCatalogs = require('./xhamster');
 const { catalogs: epornerCatalogs } = require('./eporner');
 const xvideosCatalog = require('./xvideos.json');
 const xnxxCatalog = require('./xnxx.json');
@@ -23,7 +23,7 @@ const catalogNames = [
 const catalogs = [
   ...epornerCatalogs,
   ...spankbangCatalogs,
-  xhamsterCatalog,
+  ...xhamsterCatalogs,
   porntrexCatalog,
   xvideosCatalog,
   xnxxCatalog
