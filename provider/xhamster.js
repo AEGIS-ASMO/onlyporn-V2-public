@@ -117,15 +117,22 @@ getMode(catalogId = '') {
   handleGenre({ id, extra: { genre } }) {
   const mode = this.getMode(id);
 
-  if (pathMappings[genre]) {
-    return this.baseUrl + pathMappings[genre];
-  }
-
   if (!genre) return this.getInitialUrl(id);
 
   const slug = this.toSlug(genre);
 
-  // ✅ Trending (no mode)
+  // 🔥 SPECIAL CASES
+  if (slug === '4k') {
+    return mode
+      ? `${this.baseUrl}/4k/${mode}`
+      : `${this.baseUrl}/4k`;
+  }
+
+  if (pathMappings[genre]) {
+    return this.baseUrl + pathMappings[genre];
+  }
+
+  // ✅ Trending
   if (!mode) {
     return `${this.baseUrl}/categories/${slug}`;
   }
@@ -184,24 +191,29 @@ getMode(catalogId = '') {
         const json = await res.json();
 
         for (const v of json?.videos || []) {
-          const url = v.url || v.pageURL;
+  const url = v.url || v.pageURL;
+  if (!url || !url.includes('/videos/')) continue;
+  if (globalSeen.has(url)) continue;
 
-          if (!url || !url.includes('/videos/')) continue;
-          if (globalSeen.has(url)) continue;
+  const titleLower = (v.title || '').toLowerCase();
 
-          allVideos.push(
-            new meta.MetaPreview(
-              url,
-              'movie',
-              v.title,
-              v.thumbURL || v.thumb
-            )
-          );
+  // 🚫 FILTER VR HERE TOO
+  if (/\bvr\b/.test(titleLower)) continue;
+  if (titleLower.includes('virtual reality')) continue;
 
-          globalSeen.add(url);
+  allVideos.push(
+    new meta.MetaPreview(
+      url,
+      'movie',
+      v.title,
+      v.thumbURL || v.thumb
+    )
+  );
 
-          if (allVideos.length >= this.limit) break;
-        }
+  globalSeen.add(url);
+
+  if (allVideos.length >= this.limit) break;
+}
       } catch {}
     }
 
@@ -240,13 +252,24 @@ getMode(catalogId = '') {
           }
 
           if (
-            obj.pageURL &&
-            obj.title &&
-            (obj.imageURL || obj.thumbURL)
-          ) {
-            if (!obj.pageURL.includes('/videos/')) return;
+  obj.pageURL &&
+  obj.title &&
+  (obj.imageURL || obj.thumbURL)
+) {
+  if (!obj.pageURL.includes('/videos/')) return;
 
-            videos.push(obj);
+  // 🚫 FILTER OUT VR
+  const title = obj.title.toLowerCase();
+
+// 🚫 safer VR detection
+if (obj.isVR === true) return;
+if (/\bvr\b/.test(title)) return;
+if (title.includes('virtual reality')) return;
+
+  // 🚫 OPTIONAL: filter vertical / weird formats
+  if (obj.isVertical === true) return;
+
+  videos.push(obj);
             if (videos.length >= this.limit * 2) return;
           }
 
@@ -306,12 +329,18 @@ getMode(catalogId = '') {
         poster = this.baseUrl + poster;
       }
 
-      const title = $img.attr('alt') || $a.attr('title');
-      if (!title) return;
+      const titleRaw = $img.attr('alt') || $a.attr('title') || '';
+const titleLower = titleRaw.toLowerCase();
 
-      metadataList.push(
-        new meta.MetaPreview(url, 'movie', title, poster)
-      );
+if (!titleRaw) return;
+
+// filter using lowercase
+if (/\bvr\b/.test(titleLower) || titleLower.includes('virtual reality')) return;
+
+// ✅ keep original title
+metadataList.push(
+  new meta.MetaPreview(url, 'movie', titleRaw, poster)
+);
     });
 
     return metadataList;
