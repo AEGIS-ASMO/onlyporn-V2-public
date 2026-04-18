@@ -64,9 +64,8 @@ getMode(catalogId = '') {
   const id = catalogId.toLowerCase();
 
   if (id.includes('best')) return 'best';
-  if (id.includes('newest')) return 'newest';
 
-  return ''; // 🔥 trending = homepage
+  return ''; // trending = homepage
 }
 
   async fetchHtml(url) {
@@ -126,12 +125,12 @@ getMode(catalogId = '') {
 
   const slug = this.toSlug(genre);
 
-  // 🔥 trending (homepage-style categories)
+  // ✅ Trending (no mode)
   if (!mode) {
     return `${this.baseUrl}/categories/${slug}`;
   }
 
-  // 🔥 newest + best
+  // ✅ Best
   return `${this.baseUrl}/categories/${slug}/${mode}`;
 }
 
