@@ -178,90 +178,127 @@ keyword = keyword.toLowerCase();
 }
 
   getCatalogMetas(html, currentUrl) {
-    const metadataList = [];
-    const $ = load(html);
+  const metadataList = [];
+  const $ = load(html);
 
-    const items = $('a.thumb, a.video-item, .video-item a, a[href*="/video"]');
+  const items = $('a.thumb, a.video-item, .video-item a, a[href*="/video"]');
 
-    const seen = new Set();
+  const seen = new Set();
 
-items.each((index, element) => {
-  const $e = $(element);
+  items.each((index, element) => {
+    const $e = $(element);
 
-  const link = $e.attr('href');
+    let link = $e.attr('href');
+    if (!link) return;
 
-  if (!link) return;
+    // 🔥 Skip pinned duplicates on trending
+    if (index < 8 && currentUrl.includes('trending')) return;
 
-  // 🔥 1. Skip pinned/top repeated videos
-  if (index < 8 && currentUrl.includes('trending')) return;
+    if (seen.has(link)) return;
+    seen.add(link);
 
-  // 🔥 2. Local dedupe (same page)
-  if (seen.has(link)) return;
-  seen.add(link);
+    const img = $e.find('img');
 
-      const img = $e.find('img');
+    // =========================
+    // 🔥 BEST IMAGE SELECTION
+    // =========================
+    let poster =
+      img.attr('data-preview') ||   // 🔥 best quality usually
+      img.attr('data-src') ||
+      img.attr('data-original') ||
+      img.attr('src');
 
-      let poster =
-  img.attr('data-src') ||
-  img.attr('data-original') ||
-  img.attr('src') ||
-  img.attr('data-preview');
+    // Normalize relative URLs
+    if (poster && !poster.startsWith('http')) {
+      poster = 'https:' + poster;
+    }
 
-      if (poster) {
-        poster = poster
-          .replace('/small/', '/large/')
-          .replace('/medium/', '/large/')
-          .replace('/thumbs/', '/thumbs/large/');
+    // =========================
+    // 🔥 EXTRACT TITLE
+    // =========================
+    const title =
+      img.attr('alt') ||
+      $e.attr('title') ||
+      $e.find('.n').text() ||
+      $e.text().trim();
 
-        if (/\/large\//.test(poster)) {
-          poster = poster.replace('/large/', '/large_hd/');
-        }
-      }
+    if (!title) return;
 
-      const title =
-  img.attr('alt') ||
-  $e.attr('title') ||
-  $e.find('.n').text() ||
-  $e.text().trim();
+    // =========================
+    // 🔥 SLUG-BASED POSTER (HIGH QUALITY)
+    // =========================
+    let slug = null;
 
-      if (!link || !title) return;
+    const slugMatch = link.match(/\/video\/(.+)/);
+    if (slugMatch) {
+      slug = slugMatch[1]
+        .split('/')[0]
+        .replace(/\+/g, '-')
+        .toLowerCase();
+    }
 
-      const videoPageUrl = this.baseUrl + link;
+    // Try building high-quality poster
+    let slugPoster = null;
 
-const is4kCategory = currentUrl.includes('q=uhd');
+    if (slug && slug.length > 5) {
+      slugPoster = `https://sb-cdn.com/contents/videos_screenshots/${slug}.jpg`;
+    }
 
-// 🚫 Skip pinned fake entries EARLY for 4K pages
-if (is4kCategory) {
-  const text = $e.text().toLowerCase();
-  const titleCheck = (title || '').toLowerCase();
+    // =========================
+    // 🔥 FINAL POSTER DECISION
+    // =========================
+    if (slugPoster) {
+      poster = slugPoster;
+    }
 
-  const looks4k =
-    /4k|2160/.test(text) ||
-    /4k|2160/.test(titleCheck) ||
-    /uhd/.test(text);
+    // fallback safety (DO NOT SKIP porn URLs)
+    if (!poster) {
+      poster = img.attr('src') || '';
+    }
 
-  if (!looks4k) {
-    return; // ❌ skip immediately
-  }
+    // =========================
+    // 🔥 BUILD VIDEO URL SAFELY
+    // =========================
+    const videoPageUrl = link.startsWith('http')
+      ? link
+      : this.baseUrl + link;
+
+    const is4kCategory = currentUrl.includes('q=uhd');
+
+    // =========================
+    // 🔥 4K FILTER (UNCHANGED)
+    // =========================
+    if (is4kCategory) {
+      const text = $e.text().toLowerCase();
+      const titleCheck = title.toLowerCase();
+
+      const looks4k =
+        /4k|2160/.test(text) ||
+        /4k|2160/.test(titleCheck) ||
+        /uhd/.test(text);
+
+      if (!looks4k) return;
+    }
+
+    // =========================
+    // 🔥 UNIQUE ID (KEEP YOUR SYSTEM)
+    // =========================
+    const uniqueId = `${currentUrl}::${link}::${index}`;
+
+    metadataList.push(
+      new meta.MetaPreview(
+        uniqueId,
+        'movie',
+        title,
+        poster,
+        { videoPageUrl, is4kCategory }
+      )
+    );
+  });
+
+  logger.debug({ count: metadataList.length }, 'catalog items parsed');
+  return metadataList;
 }
-
-// 🔥 ADD THIS
-const uniqueId = `${currentUrl}::${link}::${index}`;
-
-metadataList.push(
-  new meta.MetaPreview(
-    uniqueId,
-    'movie',
-    title,
-    poster,
-    { videoPageUrl, is4kCategory } // ✅ pass flag
-  ),
-);
-    });
-
-    logger.debug({ count: metadataList.length }, 'catalog items parsed');
-    return metadataList;
-  }
 
   async getMetadata(args) {
   logger.debug({ args }, 'getMetadata');
