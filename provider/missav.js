@@ -48,39 +48,50 @@ class MissavProvider extends Provider {
 
   // ✅ CATALOG PARSER
   getCatalogMetas(html) {
-    const metadatas = [];
-    const $ = load(html);
+  const metadatas = [];
+  const $ = load(html);
 
-    $('div.thumbnail.group').each((_, el) => {
-      const $el = $(el);
+  const seen = new Set();
 
-      const link = $el.find('a').attr('href');
-      if (!link) return;
+  $('div.thumbnail.group').each((_, el) => {
+    const $el = $(el);
 
-      // ✅ ONLY USE cover-t.jpg HERE
-      let poster =
-        $el.find('img').attr('data-src') ||
-        $el.find('img').attr('data-poster') ||
-        $el.find('img').attr('src');
+    let link = $el.find('a').attr('href');
+    if (!link) return;
 
-      const title = $el.find('a').last().text().trim();
+    // ✅ REMOVE query params
+    link = link.split('?')[0];
 
-      if (!title || !poster) return;
+    // ✅ STRICT FILTER: ONLY /en/ videos
+    if (!/^\/en\/[a-z0-9-]+$/i.test(link)) return;
 
-      const videoPageUrl = this.baseUrl + link;
+    // ✅ DEDUPE
+    if (seen.has(link)) return;
+    seen.add(link);
 
-      metadatas.push(
-        new meta.MetaPreview(
-          videoPageUrl,
-          'movie',
-          title,
-          poster // ⚠️ keep as cover-t.jpg
-        )
-      );
-    });
+    let poster =
+      $el.find('img').attr('data-src') ||
+      $el.find('img').attr('data-poster') ||
+      $el.find('img').attr('src');
 
-    return metadatas;
-  }
+    const title = $el.find('a').last().text().trim();
+
+    if (!title || !poster) return;
+
+    const videoPageUrl = this.baseUrl + link;
+
+    metadatas.push(
+      new meta.MetaPreview(
+        videoPageUrl,
+        'movie',
+        title,
+        poster
+      )
+    );
+  });
+
+  return metadatas;
+}
 
   // ✅ METADATA
   async getMetadata(args) {
