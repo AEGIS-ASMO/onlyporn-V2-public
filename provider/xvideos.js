@@ -115,24 +115,25 @@ if (htmlCache.size > 300) {
     return this.handleSearch({ ...args, extra: { search: args.extra.genre } });    
   }    
   
-  handlePagination(url, { extra: { skip, search } }) {
+  handlePagination(url, { extra: { skip } }) {
+  const page = Math.floor(skip / 48);
 
-  const page = Math.floor(skip / 48); // homepage ~48 items
+  const u = new URL(url);
 
-  // ✅ SEARCH → use ?p=
-  if (search) {
-    const prefix = url.includes('?') ? '&' : '?';
-    return `${url}${prefix}p=${page}`;
+  // ✅ SEARCH / GENRE (detect via ?k=)
+  if (u.searchParams.has('k')) {
+    u.searchParams.set('p', page);
+    return u.toString();
   }
 
-  // ✅ DEFAULT HOMEPAGE → use /new/
+  // ✅ HOMEPAGE
   if (url === this.baseUrl || url === `${this.baseUrl}/`) {
     return page === 0
       ? this.baseUrl
       : `${this.baseUrl}/new/${page}`;
   }
 
-  // ✅ OTHER CASES (fallback)
+  // ✅ FALLBACK (safety)
   return `${this.baseUrl}/new/${page}`;
 }    
   
