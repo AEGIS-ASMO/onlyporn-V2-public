@@ -25,10 +25,12 @@ class RedtubeProvider extends Provider {
     return `${this.baseUrl}/?search=${encodeURIComponent(search)}`;
   }
 
-  handleGenre({ extra: { genre } }) {
-    if (!genre) return this.getInitialUrl();
-    return `${this.baseUrl}/redtube/${encodeURIComponent(genre)}`;
-  }
+  handleGenre(args) {
+  return this.handleSearch({
+    ...args,
+    extra: { search: args.extra.genre }
+  });
+}
 
   handlePagination(url, { extra: { skip } }) {
     const page = Math.floor(skip / this.perPage) + 1;
