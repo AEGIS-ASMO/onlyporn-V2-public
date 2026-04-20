@@ -26,11 +26,11 @@ class RedtubeProvider extends Provider {
   }
 
   handleGenre(args) {
-  return this.handleSearch({
-    ...args,
-    extra: { search: args.extra.genre }
-  });
-}
+    return this.handleSearch({
+      ...args,
+      extra: { search: args.extra.genre }
+    });
+  }
 
   handlePagination(url, { extra: { skip } }) {
     const page = Math.floor(skip / this.perPage) + 1;
@@ -50,27 +50,21 @@ class RedtubeProvider extends Provider {
     const metas = [];
     const seen = new Set();
 
-    $('a').each((_, el) => {
+    $('a[href^="/"]').each((_, el) => {
       const href = $(el).attr('href');
 
-      // ✅ only video pages
-      if (!href || !/^\/\d+/.test(href)) return;
+      if (!/^\/\d+/.test(href)) return;
 
       const id = new URL(href, this.baseUrl).href;
       if (seen.has(id)) return;
       seen.add(id);
 
-      const container = $(el).closest('li, .video-card, .thumb');
-
-      const img = container.find('img').first();
+      const img = $(el).find('img').first();
 
       let poster =
         img.attr('data-src') ||
         img.attr('data-poster') ||
         img.attr('src');
-
-      // ❌ skip fake mp4 thumbnails
-      if (poster && poster.includes('.mp4')) return;
 
       if (poster && poster.startsWith('//')) {
         poster = 'https:' + poster;
@@ -104,116 +98,176 @@ class RedtubeProvider extends Provider {
   }
 
   async parseVideoPage({ id, html }) {
-  const $ = load(html);
+    const $ = load(html);
 
-  const title =
-    $('meta[property="og:title"]').attr('content') ||
-    $('title').text() ||
-    'Video';
+    const title =
+      $('meta[property="og:title"]').attr('content') ||
+      $('title').text() ||
+      'Video';
 
-  const description =
-    $('meta[name="description"]').attr('content') ||
-    title;
+    const description =
+      $('meta[name="description"]').attr('content') ||
+      title;
 
-  let poster =
-    $('meta[property="og:image"]').attr('content');
-
-  if (poster && poster.startsWith('//')) {
-    poster = 'https:' + poster;
-  }
-
-  /* =========================
-   🔥 STREAM EXTRACTION (FINAL FIX)
-========================= */
-
-// try BOTH html + embed (some pages only expose in one)
-let source = html;
-
-const videoId = id.split('/').pop();
-
-try {
-  const res = await fetch(`https://embed.redtube.com/?id=${videoId}`, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0',
-      'Referer': 'https://www.redtube.com/',
+    let poster = $('meta[property="og:image"]').attr('content');
+    if (poster && poster.startsWith('//')) {
+      poster = 'https:' + poster;
     }
-  });
 
-  const embedHtml = await res.text();
+    /* =========================
+       🔥 SOURCE COLLECTION
+    ========================= */
 
-  // prefer embed if it has streams
-  if (embedHtml.includes('master.m3u8')) {
-    source = embedHtml;
+    let sources = [];
+
+    const scripts = $('script')
+      .toArray()
+      .map(el => el.children?.[0]?.data || '')
+      .join('\n');
+
+    // ✅ 1. HLS master
+    const hlsMatch = scripts.match(/https?:\/\/[^"' ]+\.m3u8[^"' ]*/);
+
+    if (hlsMatch) {
+      sources.push({ type: 'hls', url: hlsMatch[0] });
+    }
+
+    // ✅ 2. MP4 direct links
+    const mp4Matches = scripts.match(/https?:\/\/[^"' ]+\.mp4[^"' ]*/g) || [];
+
+    mp4Matches.forEach(url => {
+      sources.push({ type: 'mp4', url });
+    });
+
+    // ✅ 3. EMBED FALLBACK (IMPORTANT)
+    if (!sources.length) {
+      const videoId = id.split('/').pop();
+
+      try {
+        const res = await fetch(`https://embed.redtube.com/?id=${videoId}`, {
+          headers: {
+            'User-Agent': 'Mozilla/5.0',
+            'Referer': 'https://www.redtube.com/',
+          }
+        });
+
+        const embedHtml = await res.text();
+
+        const embedMatch = embedHtml.match(/https?:\/\/[^"' ]+\.m3u8[^"' ]*/);
+
+        if (embedMatch) {
+          sources.push({ type: 'hls', url: embedMatch[0] });
+        }
+      } catch (e) {
+        logger.warn('Embed fallback failed');
+      }
+    }
+
+    /* =========================
+       🚫 NO STREAMS FOUND
+    ========================= */
+
+    if (!sources.length) {
+      logger.warn('No streams found');
+
+      return new meta.MetaResponse(id, Provider.TYPE, title, {
+        poster,
+        background: poster,
+        description
+      });
+    }
+
+    /* =========================
+       🔥 PROCESS STREAMS
+    ========================= */
+
+    let streams = [];
+
+    // ✅ HLS parsing (REAL QUALITY DETECTION)
+    const hlsSource = sources.find(s => s.type === 'hls');
+
+    if (hlsSource) {
+      try {
+        const res = await fetch(hlsSource.url, {
+          headers: {
+            'User-Agent': 'Mozilla/5.0',
+            'Referer': 'https://www.redtube.com/',
+          }
+        });
+
+        const text = await res.text();
+        const lines = text.split('\n');
+
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i];
+
+          if (line.includes('#EXT-X-STREAM-INF')) {
+            const height = parseInt(line.match(/RESOLUTION=\d+x(\d+)/)?.[1] || 0);
+            const next = lines[i + 1];
+
+            if (!next) continue;
+
+            const url = new URL(next, hlsSource.url).toString();
+
+            streams.push({
+              name: `${height}p`,
+              quality: `${height}p`,
+              url,
+              type: Provider.TYPE
+            });
+          }
+        }
+
+      } catch (err) {
+        logger.warn('HLS parse failed');
+      }
+    }
+
+    // ✅ MP4 fallback
+    if (!streams.length) {
+      const mp4s = sources.filter(s => s.type === 'mp4');
+
+      streams = mp4s.map(s => {
+        const match = s.url.match(/(\d{3,4})p/);
+
+        return {
+          name: match ? match[1] + 'p' : 'MP4',
+          quality: match ? match[1] + 'p' : 'unknown',
+          url: s.url,
+          type: Provider.TYPE
+        };
+      });
+    }
+
+    /* =========================
+       SORT
+    ========================= */
+
+    streams.sort((a, b) => {
+      const qa = parseInt(a.quality) || 0;
+      const qb = parseInt(b.quality) || 0;
+      return qb - qa;
+    });
+
+    /* =========================
+       RETURN
+    ========================= */
+
+    return new meta.MetaResponse(
+      id,
+      Provider.TYPE,
+      title,
+      {
+        streams,
+        poster,
+        background: poster,
+        description
+      }
+    );
   }
-} catch (e) {
-  logger.warn('Embed fetch failed, fallback to main HTML');
-}
-
-/* =========================
-   FIND MASTER PLAYLIST
-========================= */
-
-const match = source.match(/https?:\/\/[^"' ]+master\.m3u8[^"' ]*/);
-
-if (!match) {
-  logger.warn('No master.m3u8 found');
-  return new meta.MetaResponse(id, Provider.TYPE, title, {
-    poster,
-    background: poster,
-    description
-  });
-}
-
-const baseUrl = match[0];
-
-/* =========================
-   BUILD ALL QUALITIES
-========================= */
-
-const qualities = [
-  { q: '1080', br: '4000K' },
-  { q: '720', br: '4000K' },
-  { q: '480', br: '2000K' },
-  { q: '240', br: '1000K' }
-];
-
-const streams = qualities.map(({ q, br }) => ({
-  name: `${q}p`,
-  quality: `${q}p`,
-  url: baseUrl.replace(/\d{3,4}P_\d+K/, `${q}P_${br}`),
-  type: Provider.TYPE
-}));
-
-/* =========================
-   SORT (just in case)
-========================= */
-
-streams.sort((a, b) => {
-  const qa = parseInt(a.quality) || 0;
-  const qb = parseInt(b.quality) || 0;
-  return qb - qa;
-});
-
-/* =========================
-   RETURN
-========================= */
-
-return new meta.MetaResponse(
-  id,
-  Provider.TYPE,
-  title,
-  {
-    streams,
-    poster,
-    background: poster,
-    description,
-  }
-);
-
-}
 
   /* =========================
-     FETCH (IMPORTANT HEADERS)
+     FETCH
   ========================= */
 
   async fetchHtml(url) {
@@ -232,7 +286,6 @@ return new meta.MetaResponse(
       return '';
     }
   }
-
 }
 
 module.exports = RedtubeProvider.create;
