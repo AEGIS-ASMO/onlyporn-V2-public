@@ -123,81 +123,92 @@ class RedtubeProvider extends Provider {
   }
 
   /* =========================
-     🔥 EMBED FETCH (REAL FIX)
-  ========================= */
+   🔥 STREAM EXTRACTION (FINAL FIX)
+========================= */
 
-  const videoId = id.split('/').pop();
+// try BOTH html + embed (some pages only expose in one)
+let source = html;
 
-  let embedHtml = '';
+const videoId = id.split('/').pop();
 
-  try {
-    const res = await fetch(`https://embed.redtube.com/?id=${videoId}`, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0',
-        'Referer': 'https://www.redtube.com/',
-      }
-    });
-
-    embedHtml = await res.text();
-  } catch (e) {
-    logger.error('Embed fetch failed');
-  }
-
-  /* =========================
-     STREAM EXTRACTION
-  ========================= */
-
-  const matches =
-    embedHtml.match(/https?:\/\/[^"' ]+master\.m3u8[^"' ]*/g) || [];
-
-  const streams = [];
-  const seen = new Set();
-
-  for (const url of matches) {
-    if (seen.has(url)) continue;
-    seen.add(url);
-
-    const qualityMatch = url.match(/\/(\d{3,4})P_/i);
-
-    const quality = qualityMatch
-      ? `${qualityMatch[1]}p`
-      : 'auto';
-
-    streams.push({
-      name: quality,
-      url,
-      type: Provider.TYPE,
-      quality
-    });
-  }
-
-  streams.sort((a, b) => {
-    const qa = parseInt(a.quality) || 0;
-    const qb = parseInt(b.quality) || 0;
-    return qb - qa;
+try {
+  const res = await fetch(`https://embed.redtube.com/?id=${videoId}`, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0',
+      'Referer': 'https://www.redtube.com/',
+    }
   });
 
-  if (!streams.length) {
-    logger.warn('Redtube: No streams found (embed failed)');
-    return new meta.MetaResponse(id, Provider.TYPE, title, {
-      poster,
-      background: poster,
-      description,
-    });
-  }
+  const embedHtml = await res.text();
 
-  return new meta.MetaResponse(
-    id,
-    Provider.TYPE,
-    title,
-    {
-      streams,
-      poster,
-      background: poster,
-      description,
-    }
-  );
+  // prefer embed if it has streams
+  if (embedHtml.includes('master.m3u8')) {
+    source = embedHtml;
+  }
+} catch (e) {
+  logger.warn('Embed fetch failed, fallback to main HTML');
 }
+
+/* =========================
+   FIND MASTER PLAYLIST
+========================= */
+
+const match = source.match(/https?:\/\/[^"' ]+master\.m3u8[^"' ]*/);
+
+if (!match) {
+  logger.warn('No master.m3u8 found');
+  return new meta.MetaResponse(id, Provider.TYPE, title, {
+    poster,
+    background: poster,
+    description
+  });
+}
+
+const baseUrl = match[0];
+
+/* =========================
+   BUILD ALL QUALITIES
+========================= */
+
+const qualities = [
+  { q: '1080', br: '4000K' },
+  { q: '720', br: '4000K' },
+  { q: '480', br: '2000K' },
+  { q: '240', br: '1000K' }
+];
+
+const streams = qualities.map(({ q, br }) => ({
+  name: `${q}p`,
+  quality: `${q}p`,
+  url: baseUrl.replace(/\d{3,4}P_\d+K/, `${q}P_${br}`),
+  type: Provider.TYPE
+}));
+
+/* =========================
+   SORT (just in case)
+========================= */
+
+streams.sort((a, b) => {
+  const qa = parseInt(a.quality) || 0;
+  const qb = parseInt(b.quality) || 0;
+  return qb - qa;
+});
+
+/* =========================
+   RETURN
+========================= */
+
+return new meta.MetaResponse(
+  id,
+  Provider.TYPE,
+  title,
+  {
+    streams,
+    poster,
+    background: poster,
+    description,
+  }
+);
 
   /* =========================
      FETCH (IMPORTANT HEADERS)
