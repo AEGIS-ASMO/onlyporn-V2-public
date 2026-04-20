@@ -103,80 +103,101 @@ class RedtubeProvider extends Provider {
     return this.parseVideoPage({ id: args.id, html });
   }
 
-  parseVideoPage({ id, html }) {
-    const $ = load(html);
+  async parseVideoPage({ id, html }) {
+  const $ = load(html);
 
-    const title =
-      $('meta[property="og:title"]').attr('content') ||
-      $('title').text();
+  const title =
+    $('meta[property="og:title"]').attr('content') ||
+    $('title').text() ||
+    'Video';
 
-    const description =
-      $('meta[name="description"]').attr('content') ||
-      title;
+  const description =
+    $('meta[name="description"]').attr('content') ||
+    title;
 
-    let poster =
-      $('meta[property="og:image"]').attr('content');
+  let poster =
+    $('meta[property="og:image"]').attr('content');
 
-    if (poster && poster.startsWith('//')) {
-      poster = 'https:' + poster;
-    }
+  if (poster && poster.startsWith('//')) {
+    poster = 'https:' + poster;
+  }
 
-    /* =========================
-       STREAM EXTRACTION
-    ========================= */
+  /* =========================
+     🔥 EMBED FETCH (REAL FIX)
+  ========================= */
 
-    const matches =
-      html.match(/https?:\/\/[^"' ]+\.mp4\/master\.m3u8[^"' ]*/g) || [];
+  const videoId = id.split('/').pop();
 
-    const streams = [];
-    const seen = new Set();
+  let embedHtml = '';
 
-    for (const url of matches) {
-      if (seen.has(url)) continue;
-      seen.add(url);
-
-      // extract quality
-      const qualityMatch = url.match(/\/(\d{3,4})P_/i);
-
-      const quality = qualityMatch
-        ? `${qualityMatch[1]}p`
-        : 'auto';
-
-      streams.push({
-        name: quality,
-        url,
-        type: Provider.TYPE,
-        quality
-      });
-    }
-
-    /* =========================
-       SORT STREAMS (BEST FIRST)
-    ========================= */
-
-    streams.sort((a, b) => {
-      const qa = parseInt(a.quality) || 0;
-      const qb = parseInt(b.quality) || 0;
-      return qb - qa;
+  try {
+    const res = await fetch(`https://embed.redtube.com/?id=${videoId}`, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0',
+        'Referer': 'https://www.redtube.com/',
+      }
     });
 
-    if (!streams.length) {
-      logger.warn('Redtube: No streams found');
-      return {};
-    }
-
-    return new meta.MetaResponse(
-      id,
-      Provider.TYPE,
-      title,
-      {
-        streams,
-        poster,
-        background: poster,
-        description,
-      }
-    );
+    embedHtml = await res.text();
+  } catch (e) {
+    logger.error('Embed fetch failed');
   }
+
+  /* =========================
+     STREAM EXTRACTION
+  ========================= */
+
+  const matches =
+    embedHtml.match(/https?:\/\/[^"' ]+master\.m3u8[^"' ]*/g) || [];
+
+  const streams = [];
+  const seen = new Set();
+
+  for (const url of matches) {
+    if (seen.has(url)) continue;
+    seen.add(url);
+
+    const qualityMatch = url.match(/\/(\d{3,4})P_/i);
+
+    const quality = qualityMatch
+      ? `${qualityMatch[1]}p`
+      : 'auto';
+
+    streams.push({
+      name: quality,
+      url,
+      type: Provider.TYPE,
+      quality
+    });
+  }
+
+  streams.sort((a, b) => {
+    const qa = parseInt(a.quality) || 0;
+    const qb = parseInt(b.quality) || 0;
+    return qb - qa;
+  });
+
+  if (!streams.length) {
+    logger.warn('Redtube: No streams found (embed failed)');
+    return new meta.MetaResponse(id, Provider.TYPE, title, {
+      poster,
+      background: poster,
+      description,
+    });
+  }
+
+  return new meta.MetaResponse(
+    id,
+    Provider.TYPE,
+    title,
+    {
+      streams,
+      poster,
+      background: poster,
+      description,
+    }
+  );
+}
 
   /* =========================
      FETCH (IMPORTANT HEADERS)
