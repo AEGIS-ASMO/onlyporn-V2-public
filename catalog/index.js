@@ -4,6 +4,7 @@ const { spankbangCatalogs } = require('./spankbang');
 const xhamsterCatalogs = require('./xhamster');
 const { catalogs: epornerCatalogs } = require('./eporner');
 const xvideosCatalog = require('./xvideos.json');
+const redtubeCatalog = require('./redtube.json');
 const xnxxCatalog = require('./xnxx.json');
 
 function randomize(catalogs) {
@@ -17,6 +18,7 @@ const catalogNames = [
   'xhamster',
   'eporner',
   'xvideos',
+  'redtube',
   'xnxx',
 ];
 
@@ -26,6 +28,7 @@ const catalogs = [
   ...xhamsterCatalogs,
   porntrexCatalog,
   xvideosCatalog,
+  redtubeCatalog,
   xnxxCatalog
 ];
 
