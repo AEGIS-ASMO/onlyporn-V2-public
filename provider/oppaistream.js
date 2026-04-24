@@ -41,7 +41,7 @@ class OppaiStreamProvider extends Provider {
   const metas = [];
   const seen = new Set();
 
-  $('a[href^="/watch?e="]').each((_, el) => {
+  $('a[href*="/watch?e="]').each((_, el) => {
     const href = $(el).attr('href');
     if (!href) return;
 
@@ -49,11 +49,17 @@ class OppaiStreamProvider extends Provider {
     if (seen.has(id)) return;
     seen.add(id);
 
-    const img = $(el).find('img');
+    const container = $(el).closest('div');
+
+    const img = container.find('img');
 
     let poster =
       img.attr('src') ||
       img.attr('data-src');
+
+    if (!poster) {
+      poster = $('img[src*="thumbnail"]').first().attr('src');
+    }
 
     if (poster && poster.startsWith('//')) {
       poster = 'https:' + poster;
@@ -62,6 +68,7 @@ class OppaiStreamProvider extends Provider {
     const title =
       img.attr('alt') ||
       $(el).text().trim() ||
+      container.text().trim() ||
       'Video';
 
     metas.push(
@@ -73,6 +80,8 @@ class OppaiStreamProvider extends Provider {
       )
     );
   });
+
+  logger.info({ metasSize: metas.length }, 'catalog parsed');
 
   return metas;
 }
