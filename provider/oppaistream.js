@@ -37,42 +37,45 @@ class OppaiStreamProvider extends Provider {
   ========================= */
 
   getCatalogMetas(html) {
-    const $ = load(html);
-    const metas = [];
-    const seen = new Set();
+  const $ = load(html);
+  const metas = [];
+  const seen = new Set();
 
-    $('a[href^="/watch"]').each((_, el) => {
-      const href = $(el).attr('href');
-      const id = new URL(href, this.baseUrl).href;
+  $('a[href^="/watch?e="]').each((_, el) => {
+    const href = $(el).attr('href');
+    if (!href) return;
 
-      if (seen.has(id)) return;
-      seen.add(id);
+    const id = new URL(href, this.baseUrl).href;
+    if (seen.has(id)) return;
+    seen.add(id);
 
-      const container = $(el).closest('div');
+    const img = $(el).find('img');
 
-      const title =
-        $(el).text().trim() ||
-        container.find('img').attr('alt') ||
-        'Video';
+    let poster =
+      img.attr('src') ||
+      img.attr('data-src');
 
-      let poster = container.find('img').attr('src');
+    if (poster && poster.startsWith('//')) {
+      poster = 'https:' + poster;
+    }
 
-      if (poster && poster.startsWith('//')) {
-        poster = 'https:' + poster;
-      }
+    const title =
+      img.attr('alt') ||
+      $(el).text().trim() ||
+      'Video';
 
-      metas.push(
-        new meta.MetaPreview(
-          id,
-          Provider.TYPE,
-          title,
-          poster
-        )
-      );
-    });
+    metas.push(
+      new meta.MetaPreview(
+        id,
+        Provider.TYPE,
+        title,
+        poster
+      )
+    );
+  });
 
-    return metas;
-  }
+  return metas;
+}
 
   /* =========================
      METADATA
@@ -101,73 +104,69 @@ class OppaiStreamProvider extends Provider {
     }
 
     /* =========================
-       🔥 EXTRACT STREAM BASE
-    ========================= */
+   🔥 EXTRACT MPD (ROBUST)
+========================= */
 
-    // find MPD URL directly
-    let mpdMatch = html.match(/https?:\/\/[^"' ]+\.mpd/);
+let mpd = null;
 
-    let base = null;
+// 1. direct MPD in HTML
+const direct = html.match(/https?:\/\/[^"' ]+\.mpd/);
+if (direct) {
+  mpd = direct[0];
+}
 
-    if (mpdMatch) {
-      base = mpdMatch[0];
-    } else {
-      // fallback: reconstruct from watch ID
-      const slug = new URL(id).searchParams.get('e');
+// 2. try to extract from JS config
+if (!mpd) {
+  const jsMatch = html.match(/source\s*:\s*["']([^"']+\.mpd[^"']*)/);
+  if (jsMatch) {
+    mpd = jsMatch[1];
+  }
+}
 
-      // Example:
-      // Kegareboshi-Aka-4 → Kegareboshi
-      const series = slug.split('-')[0];
+// 3. fallback reconstruction (LAST RESORT)
+if (!mpd) {
+  const slug = new URL(id).searchParams.get('e') || '';
 
-      // guess episode number → E04
-      const epMatch = slug.match(/-(\d+)$/);
-      const epNum = epMatch ? epMatch[1].padStart(2, '0') : '01';
+  const parts = slug.split('-');
 
-      const episode = `E${epNum}_dash`;
+  const series = parts[0] || '';
+  const last = parts[parts.length - 1];
 
-      base = `https://s2.myspacecat.pictures/${series}/720/${episode}/${episode}.mpd`;
-    }
+  const epNum = String(parseInt(last) || 1).padStart(2, '0');
+  const episode = `E${epNum}_dash`;
 
-    if (!base) {
-      logger.warn('No MPD base found');
-      return new meta.MetaResponse(id, Provider.TYPE, title, {
-        poster,
-        background: poster,
-        description
-      });
-    }
+  mpd = `https://s2.myspacecat.pictures/${series}/720/${episode}/${episode}.mpd`;
+}
+
+if (!mpd) {
+  logger.warn('No MPD found');
+  return new meta.MetaResponse(id, Provider.TYPE, title, {
+    poster,
+    background: poster,
+    description
+  });
+}
 
     /* =========================
        🔥 BUILD QUALITIES
     ========================= */
 
-    const qualities = [
-      { label: '4K', path: '2160' },
-      { label: '1080p', path: '1080' },
-      { label: '720p', path: '720' }
-    ];
+    /* =========================
+   🔥 BUILD QUALITIES
+========================= */
 
-    const streams = [];
+const qualities = [
+  { label: '4K', path: '2160' },
+  { label: '1080p', path: '1080' },
+  { label: '720p', path: '720' }
+];
 
-    for (const q of qualities) {
-      const url = base.replace(/\/(720|1080|2160)\//, `/${q.path}/`);
-
-      try {
-        const res = await fetch(url, {
-          method: 'HEAD',
-          headers: {
-            'Referer': 'https://oppai.stream/',
-            'User-Agent': 'Mozilla/5.0'
-          }
-        });
-
-        if (res.ok) {
-          streams.push({
-            name: q.label,
-            quality: q.label,
-            url,
-            type: 'application/dash+xml'
-          });
+const streams = qualities.map(q => ({
+  name: q.label,
+  quality: q.label,
+  url: mpd.replace(/\/(720|1080|2160)\//, `/${q.path}/`),
+  type: 'application/dash+xml'
+}));
         }
       } catch (e) {
         logger.warn(`Quality ${q.label} failed`);
