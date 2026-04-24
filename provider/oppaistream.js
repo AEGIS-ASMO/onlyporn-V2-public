@@ -87,115 +87,102 @@ class OppaiStreamProvider extends Provider {
   }
 
   async parseVideoPage({ id, html }) {
-    const $ = load(html);
+  const $ = load(html);
 
-    const title =
-      $('title').text() ||
-      'Video';
+  const title = $('title').text() || 'Video';
+  const description = title;
 
-    const description = title;
+  let poster =
+    $('video').attr('poster') ||
+    $('img').first().attr('src');
 
-    let poster =
-      $('video').attr('poster') ||
-      $('img').first().attr('src');
+  if (poster && poster.startsWith('//')) {
+    poster = 'https:' + poster;
+  }
 
-    if (poster && poster.startsWith('//')) {
-      poster = 'https:' + poster;
+  /* =========================
+     🔥 EXTRACT MPD
+  ========================= */
+
+  let mpd = null;
+
+  // 1. direct MPD
+  const direct = html.match(/https?:\/\/[^"' ]+\.mpd/);
+  if (direct) mpd = direct[0];
+
+  // 2. JS config
+  if (!mpd) {
+    const jsMatch = html.match(/source\s*:\s*["']([^"']+\.mpd[^"']*)/);
+    if (jsMatch) mpd = jsMatch[1];
+  }
+
+  // 3. fallback
+  if (!mpd) {
+    const slug = new URL(id).searchParams.get('e') || '';
+    const parts = slug.split('-');
+
+    const series = parts[0] || '';
+    const last = parts[parts.length - 1];
+
+    const epNum = String(parseInt(last) || 1).padStart(2, '0');
+    const episode = `E${epNum}_dash`;
+
+    mpd = `https://s2.myspacecat.pictures/${series}/720/${episode}/${episode}.mpd`;
+  }
+
+  if (!mpd) {
+    logger.warn('No MPD found');
+    return new meta.MetaResponse(id, Provider.TYPE, title, {
+      poster,
+      background: poster,
+      description
+    });
+  }
+
+  /* =========================
+     🔥 BUILD QUALITIES (SAFE)
+  ========================= */
+
+  const qualities = [
+    { label: '4K', path: '2160' },
+    { label: '1080p', path: '1080' },
+    { label: '720p', path: '720' }
+  ];
+
+  const streams = qualities.map(q => {
+    let url = mpd;
+
+    // replace only if resolution exists
+    if (mpd.match(/\/(720|1080|2160)\//)) {
+      url = mpd.replace(/\/(720|1080|2160)\//, `/${q.path}/`);
     }
 
-    /* =========================
-   🔥 EXTRACT MPD (ROBUST)
-========================= */
+    return {
+      name: q.label,
+      quality: q.label,
+      url,
+      type: 'application/dash+xml'
+    };
+  });
 
-let mpd = null;
+  /* =========================
+     SORT
+  ========================= */
 
-// 1. direct MPD in HTML
-const direct = html.match(/https?:\/\/[^"' ]+\.mpd/);
-if (direct) {
-  mpd = direct[0];
-}
+  streams.sort((a, b) => {
+    const getQ = q =>
+      q.includes('4K') ? 4000 : parseInt(q) || 0;
 
-// 2. try to extract from JS config
-if (!mpd) {
-  const jsMatch = html.match(/source\s*:\s*["']([^"']+\.mpd[^"']*)/);
-  if (jsMatch) {
-    mpd = jsMatch[1];
-  }
-}
+    return getQ(b.quality) - getQ(a.quality);
+  });
 
-// 3. fallback reconstruction (LAST RESORT)
-if (!mpd) {
-  const slug = new URL(id).searchParams.get('e') || '';
-
-  const parts = slug.split('-');
-
-  const series = parts[0] || '';
-  const last = parts[parts.length - 1];
-
-  const epNum = String(parseInt(last) || 1).padStart(2, '0');
-  const episode = `E${epNum}_dash`;
-
-  mpd = `https://s2.myspacecat.pictures/${series}/720/${episode}/${episode}.mpd`;
-}
-
-if (!mpd) {
-  logger.warn('No MPD found');
   return new meta.MetaResponse(id, Provider.TYPE, title, {
+    streams,
     poster,
     background: poster,
     description
   });
 }
-
-    /* =========================
-       🔥 BUILD QUALITIES
-    ========================= */
-
-    /* =========================
-   🔥 BUILD QUALITIES
-========================= */
-
-const qualities = [
-  { label: '4K', path: '2160' },
-  { label: '1080p', path: '1080' },
-  { label: '720p', path: '720' }
-];
-
-const streams = qualities.map(q => ({
-  name: q.label,
-  quality: q.label,
-  url: mpd.replace(/\/(720|1080|2160)\//, `/${q.path}/`),
-  type: 'application/dash+xml'
-}));
-        }
-      } catch (e) {
-        logger.warn(`Quality ${q.label} failed`);
-      }
-    }
-
-    /* =========================
-       SORT
-    ========================= */
-
-    streams.sort((a, b) => {
-  const getQ = q =>
-    q.includes('4K') ? 4000 : parseInt(q) || 0;
-
-  return getQ(b.quality) - getQ(a.quality);
-});
-
-    return new meta.MetaResponse(
-      id,
-      Provider.TYPE,
-      title,
-      {
-        streams,
-        poster,
-        background: poster,
-        description
-      }
-    );
-  }
 
   /* =========================
      FETCH
