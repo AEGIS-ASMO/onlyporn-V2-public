@@ -37,49 +37,43 @@ class OppaiStreamProvider extends Provider {
   ========================= */
 
   getCatalogMetas(html) {
-  const $ = load(html);
   const metas = [];
   const seen = new Set();
 
-  $('a[href*="/watch?e="]').each((_, el) => {
-    const href = $(el).attr('href');
-    if (!href) return;
+  // find all watch IDs
+  const matches = [...html.matchAll(/watch\?e=([A-Za-z0-9\-]+)/g)];
 
-    const id = new URL(href, this.baseUrl).href;
-    if (seen.has(id)) return;
+  for (const m of matches) {
+    const slug = m[1];
+
+    const id = `${this.baseUrl}/watch?e=${slug}`;
+
+    if (seen.has(id)) continue;
     seen.add(id);
 
-    const container = $(el).closest('div');
+    // derive series name (for thumbnail)
+    const series = slug.split('-')[0];
 
-    const img = container.find('img');
+    // try to find thumbnail index
+    const thumbMatch = html.match(
+      new RegExp(`${series}\\/thumbnail_(\\d+)`, 'i')
+    );
 
-    let poster =
-      img.attr('src') ||
-      img.attr('data-src');
+    let poster = null;
 
-    if (!poster) {
-      poster = $('img[src*="thumbnail"]').first().attr('src');
+    if (thumbMatch) {
+      poster = `https://myspacecat.pictures/${series}/thumbnail_${thumbMatch[1]}.png`;
     }
-
-    if (poster && poster.startsWith('//')) {
-      poster = 'https:' + poster;
-    }
-
-    const title =
-      img.attr('alt') ||
-      $(el).text().trim() ||
-      container.text().trim() ||
-      'Video';
 
     metas.push(
       new meta.MetaPreview(
         id,
         Provider.TYPE,
-        title,
+        slug.replace(/-/g, ' '),
         poster
       )
     );
-  });
+  }
 
   logger.info({ metasSize: metas.length }, 'catalog parsed');
 
@@ -201,10 +195,13 @@ class OppaiStreamProvider extends Provider {
     try {
       const res = await fetch(url, {
         headers: {
-          'User-Agent': 'Mozilla/5.0',
-          'Referer': 'https://oppai.stream/',
-          'Accept-Language': 'en-US,en;q=0.9'
-        }
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+  'Accept': 'text/html,application/xhtml+xml',
+  'Accept-Language': 'en-US,en;q=0.9',
+  'Referer': 'https://oppai.stream/',
+  'Cache-Control': 'no-cache',
+  'Upgrade-Insecure-Requests': '1'
+}
       });
 
       return await res.text();
