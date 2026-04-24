@@ -178,10 +178,11 @@ const streams = qualities.map(q => ({
     ========================= */
 
     streams.sort((a, b) => {
-      const qa = parseInt(a.quality) || 0;
-      const qb = parseInt(b.quality) || 0;
-      return qb - qa;
-    });
+  const getQ = q =>
+    q.includes('4K') ? 4000 : parseInt(q) || 0;
+
+  return getQ(b.quality) - getQ(a.quality);
+});
 
     return new meta.MetaResponse(
       id,
