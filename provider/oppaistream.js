@@ -192,24 +192,34 @@ class OppaiStreamProvider extends Provider {
   ========================= */
 
   async fetchHtml(url) {
-    try {
-      const res = await fetch(url, {
-        headers: {
-  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
-  'Accept': 'text/html,application/xhtml+xml',
-  'Accept-Language': 'en-US,en;q=0.9',
-  'Referer': 'https://oppai.stream/',
-  'Cache-Control': 'no-cache',
-  'Upgrade-Insecure-Requests': '1'
-}
-      });
+  try {
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+        'Accept': 'text/html,application/xhtml+xml',
+        'Accept-Language': 'en-US,en;q=0.9',
+        'Referer': 'https://oppai.stream/',
+        'Cache-Control': 'no-cache',
+        'Upgrade-Insecure-Requests': '1',
 
-      return await res.text();
-    } catch (err) {
-      logger.error(err);
-      return '';
-    }
+        // 🔥 IMPORTANT: fake cookies
+        'Cookie': 'PHPSESSID=test; oppai-user=test'
+      }
+    });
+
+    const text = await res.text();
+
+    logger.info({
+      length: text.length,
+      hasWatch: text.includes('watch?e=')
+    }, 'fetchHtml debug');
+
+    return text;
+  } catch (err) {
+    logger.error(err);
+    return '';
   }
+}
 
 }
 
