@@ -27,57 +27,89 @@ this.sessionCookie = null;
     return `${this.baseUrl}/search?a=uploaded&p=1&t=${encodeURIComponent(search)}&g=&b=&s=`;
   }
 
-  handlePagination(url, { extra: { skip } }) {
-    const page = Math.floor(skip / this.perPage) + 1;
-    const u = new URL(url);
-    u.searchParams.set('p', page);
-    return u.toString();
-  }
+  handlePagination(_, { extra: { skip } }) {
+  const page = Math.floor(skip / this.perPage) + 1;
+
+  return `${this.baseUrl}/actions/search.php?text=&order=uploaded&page=${page}&limit=${this.perPage}&genres=&blacklist=&studio=&ibt=0&swa=1`;
+}
 
   /* =========================
      CATALOG
   ========================= */
 
-  getCatalogMetas(html) {
+  async getCatalogMetas() {
+  const page = 1; // initial page
+
+  const url = `${this.baseUrl}/actions/search.php?text=&order=uploaded&page=${page}&limit=${this.perPage}&genres=&blacklist=&studio=&ibt=0&swa=1`;
+
+  try {
+    const cookie = await this.getSessionCookie();
+
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0',
+        'Accept': '*/*',
+        'X-Requested-With': 'XMLHttpRequest',
+        'Referer': `${this.baseUrl}/search?a=uploaded`,
+        'Cookie': cookie
+      }
+    });
+
+    const text = await res.text();
+
+    logger.info({
+      length: text.length,
+      preview: text.slice(0, 200)
+    }, 'search API response');
+
+    return this.parseCatalogApi(text);
+
+  } catch (err) {
+    logger.error(err);
+    return [];
+  }
+}
+
+parseCatalogApi(html) {
+  const $ = load(html);
   const metas = [];
   const seen = new Set();
 
-  // find all watch IDs
-  const matches = [...html.matchAll(/watch\?e=([A-Za-z0-9\-]+)/g)];
+  $('a[href*="/watch?e="]').each((_, el) => {
+    const href = $(el).attr('href');
+    if (!href) return;
 
-  for (const m of matches) {
-    const slug = m[1];
+    const id = new URL(href, this.baseUrl).href;
 
-    const id = `${this.baseUrl}/watch?e=${slug}`;
-
-    if (seen.has(id)) continue;
+    if (seen.has(id)) return;
     seen.add(id);
 
-    // derive series name (for thumbnail)
-    const series = slug.split('-')[0];
+    const img = $(el).find('img');
 
-    // try to find thumbnail index
-    const thumbMatch = html.match(
-      new RegExp(`${series}\\/thumbnail_(\\d+)`, 'i')
-    );
+    let poster =
+      img.attr('src') ||
+      img.attr('data-src');
 
-    let poster = null;
-
-    if (thumbMatch) {
-      poster = `https://myspacecat.pictures/${series}/thumbnail_${thumbMatch[1]}.png`;
+    if (poster && poster.startsWith('//')) {
+      poster = 'https:' + poster;
     }
+
+    const title =
+      img.attr('alt') ||
+      $(el).text().trim() ||
+      'Video';
 
     metas.push(
       new meta.MetaPreview(
         id,
         Provider.TYPE,
-        slug.replace(/-/g, ' '),
+        title,
         poster
       )
     );
-  }
+  });
 
-  logger.info({ metasSize: metas.length }, 'catalog parsed');
+  logger.info({ metasSize: metas.length }, 'API catalog parsed');
 
   return metas;
 }
