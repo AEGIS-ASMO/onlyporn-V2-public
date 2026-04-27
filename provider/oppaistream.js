@@ -40,72 +40,47 @@ class OppaiStreamProvider extends Provider {
   ========================= */
 
   getCatalogMetas(html) {
-    const metas = [];
-    const seen = new Set();
+  const metas = [];
+  const seen = new Set();
 
-    const $ = load(html);
+  const matches = [...html.matchAll(/watch\?e=([A-Za-z0-9\-]+)/g)];
 
-    // 🔥 Try DOM first
-    $('a[href*="/watch?e="]').each((_, el) => {
-      const href = $(el).attr('href');
-      if (!href) return;
+  for (const m of matches) {
+    const slug = m[1];
+    const id = `${this.baseUrl}/watch?e=${slug}`;
 
-      const id = new URL(href, this.baseUrl).href;
+    if (seen.has(id)) continue;
+    seen.add(id);
 
-      if (seen.has(id)) return;
-      seen.add(id);
+    const parts = slug.split('-');
 
-      const img = $(el).find('img');
+    const series = parts[0];
+    const last = parts[parts.length - 1];
 
-      let poster =
-        img.attr('src') ||
-        img.attr('data-src');
+    const epNum = parseInt(last) || 1;
 
-      if (poster && poster.startsWith('//')) {
-        poster = 'https:' + poster;
-      }
+    // 🔥 ALWAYS build poster (no DOM dependency)
+    const poster = `https://myspacecat.pictures/${series}/thumbnail_${epNum}.png`;
 
-      const title =
-        img.attr('alt') ||
-        $(el).text().trim() ||
-        'Video';
+    // optional: nicer title
+    const title = slug
+      .replace(/-/g, ' ')
+      .replace(/\b\w/g, c => c.toUpperCase());
 
-      metas.push(
-        new meta.MetaPreview(
-          id,
-          Provider.TYPE,
-          title,
-          poster
-        )
-      );
-    });
-
-    // 🔥 Fallback regex (VERY IMPORTANT)
-    if (metas.length === 0) {
-      const matches = [...html.matchAll(/watch\?e=([A-Za-z0-9\-]+)/g)];
-
-      for (const m of matches) {
-        const slug = m[1];
-        const id = `${this.baseUrl}/watch?e=${slug}`;
-
-        if (seen.has(id)) continue;
-        seen.add(id);
-
-        metas.push(
-          new meta.MetaPreview(
-            id,
-            Provider.TYPE,
-            slug.replace(/-/g, ' '),
-            null
-          )
-        );
-      }
-    }
-
-    logger.info({ metasSize: metas.length }, 'catalog parsed');
-
-    return metas;
+    metas.push(
+      new meta.MetaPreview(
+        id,
+        Provider.TYPE,
+        title,
+        poster
+      )
+    );
   }
+
+  logger.info({ metasSize: metas.length }, 'catalog parsed');
+
+  return metas;
+}
 
   /* =========================
      METADATA
