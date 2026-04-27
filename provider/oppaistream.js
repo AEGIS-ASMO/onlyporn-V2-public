@@ -7,6 +7,8 @@ class OppaiStreamProvider extends Provider {
 
   constructor() {
     super('https://oppai.stream', 'oppaistream', 23);
+
+this.sessionCookie = null;
   }
 
   static create() {
@@ -187,12 +189,49 @@ class OppaiStreamProvider extends Provider {
   });
 }
 
-  /* =========================
-     FETCH
-  ========================= */
+/* =========================
+   SESSION HANDLING
+========================= */
 
-  async fetchHtml(url) {
+extractCookies(setCookieHeader) {
+  if (!setCookieHeader) return '';
+
+  return setCookieHeader
+    .split(',')
+    .map(c => c.split(';')[0])
+    .join('; ');
+}
+
+async getSessionCookie() {
+  if (this.sessionCookie) return this.sessionCookie;
+
   try {
+    const res = await fetch(this.baseUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0'
+      }
+    });
+
+    const raw = res.headers.get('set-cookie');
+    this.sessionCookie = this.extractCookies(raw);
+
+    return this.sessionCookie;
+  } catch (err) {
+    logger.error(err);
+    return '';
+  }
+}
+
+  /* =========================
+   FETCH
+========================= */
+
+async fetchHtml(url) {
+  try {
+    // 🔥 Step 1: get real session
+    const cookie = await this.getSessionCookie();
+
+    // 🔥 Step 2: use it for actual request
     const res = await fetch(url, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
@@ -201,9 +240,7 @@ class OppaiStreamProvider extends Provider {
         'Referer': 'https://oppai.stream/',
         'Cache-Control': 'no-cache',
         'Upgrade-Insecure-Requests': '1',
-
-        // 🔥 IMPORTANT: fake cookies
-        'Cookie': 'PHPSESSID=test; oppai-user=test'
+        'Cookie': cookie
       }
     });
 
@@ -211,7 +248,8 @@ class OppaiStreamProvider extends Provider {
 
     logger.info({
       length: text.length,
-      hasWatch: text.includes('watch?e=')
+      hasWatch: text.includes('watch?e='),
+      hasSearch: text.includes('search')
     }, 'fetchHtml debug');
 
     return text;
