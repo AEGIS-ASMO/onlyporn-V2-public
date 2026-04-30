@@ -216,14 +216,17 @@ let titleRaw =
   titleAnchor.text() ||
   'Video';  
   
-    metadatas.push(  
-      new meta.MetaPreview(  
-        id,  
-        Provider.TYPE,  
-        cleanTitle(titleRaw),  
-        thumb  
-      )  
-    );  
+    metadatas.push(
+  new meta.MetaPreview(
+    id,
+    Provider.TYPE,
+    cleanTitle(titleRaw),
+    thumb,
+    {
+      posterShape: 'landscape' // 👈 ADD
+    }
+  )
+);  
   });  
   
   return metadatas;  
@@ -284,21 +287,22 @@ const isBroken =
 if (isBroken) {  
   logger.warn('Invalid video page (real failure)');  
   
-  return {  
-    metaResponse: new meta.MetaResponse(  
-      id,  
-      Provider.TYPE,  
-      'Unavailable Video',  
-      {  
-        links: [],  
-        description: '',  
-        background: null,  
-        poster: DEFAULT_POSTER,  
-        genres: []  
-      }  
-    ),  
-    videoPageUrl: null  
-  };  
+  return {
+  metaResponse: new meta.MetaResponse(
+    id,
+    Provider.TYPE,
+    'Unavailable Video',
+    {
+      links: [],
+      description: '',
+      background: null,
+      poster: DEFAULT_POSTER,
+      posterShape: 'landscape', // 👈 ADD
+      genres: []
+    }
+  ),
+  videoPageUrl: null
+};  
 }  
   
   /* =========================  
@@ -353,18 +357,19 @@ let background = resolvePoster(
   /* =========================  
      META RESPONSE  
   ========================= */  
-  const metaResponse = new meta.MetaResponse(  
-  id,  
-  Provider.TYPE,  
-  cleanTitle(title || 'Video'),  
-    {  
-      links,  
-      description,  
-      background,  
-      poster,  
-      genres  
-    }  
-  );  
+  const metaResponse = new meta.MetaResponse(
+  id,
+  Provider.TYPE,
+  cleanTitle(title || 'Video'),
+  {
+    links,
+    description,
+    background,
+    poster,
+    posterShape: 'landscape', // 👈 ADD
+    genres
+  }
+);  
   
   logger.debug({ videoPageUrl, poster }, 'XVideos FINAL extraction');  
   
