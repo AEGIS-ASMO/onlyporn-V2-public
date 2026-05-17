@@ -34,7 +34,7 @@ class XhamsterProvider extends Provider {
 
   this.browser = null;
   this.context = null;
-  this.page = null;
+  this.browserPage = null;
 }
 
   static create() {
@@ -58,10 +58,10 @@ getMode(catalogId = '') {
 }
 
 async initBrowser() {
-  if (this.page) return;
+  if (this.browserPage) return;
 
   this.browser = await chromium.launch({
-    headless: 'new',
+    headless: true,
     args: [
       '--no-sandbox',
       '--disable-setuid-sandbox'
@@ -84,16 +84,16 @@ async initBrowser() {
     }
   });
 
-  this.page = await this.context.newPage();
+  this.browserPage = await this.context.newPage();
 
   // 🔥 IMPORTANT
-  await this.page.goto(this.baseUrl, {
+  await this.browserPage.goto(this.baseUrl, {
     waitUntil: 'domcontentloaded',
     timeout: 60000
   });
 
   // allow CF challenge to settle
-  await this.page.waitForTimeout(8000);
+  await this.browserPage.waitForTimeout(8000);
 
   logger.info('XHamster browser initialized');
 }
@@ -118,15 +118,15 @@ async initBrowser() {
 
     try {
 
-      await this.page.goto(url, {
-        waitUntil: 'domcontentloaded',
-        timeout: 60000
-      });
+      await this.browserPage.goto(url, {
+  waitUntil: 'domcontentloaded',
+  timeout: 60000
+});
 
-      // 🔥 VERY IMPORTANT
-      await this.page.waitForTimeout(3000);
+// 🔥 VERY IMPORTANT
+await this.browserPage.waitForTimeout(10000);
 
-      const html = await this.page.content();
+const retryHtml = await this.browserPage.content();
 
       // detect CF block
       if (
