@@ -5,7 +5,6 @@
   "license": "MIT",
   "scripts": {
     "start": "node server.js",
-    "postinstall": "playwright install chromium",
     "web": "LOG_ENABLED=true LOG_LEVEL=info yarn start -- --launch",
     "app": "LOG_ENABLED=true LOG_LEVEL=info yarn start -- --install",
     "test": "LOG_ENABLED=true LOG_LEVEL=info node --test",
