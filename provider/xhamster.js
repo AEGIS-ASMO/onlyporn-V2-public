@@ -2,6 +2,7 @@ const { load } = require('cheerio');
 const logger = require('../logger');
 const { meta } = require('../model');
 const Provider = require('./provider');
+const { chromium } = require('playwright');
 
 const metaCache = new Map();
 const META_TTL = 1000 * 60 * 10;
@@ -13,23 +14,7 @@ const HTML_TTL = 1000 * 60 * 5;
 const catalogCache = new Map();
 const CATALOG_TTL = 1000 * 60 * 3;
 
-const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
-async function fetchWithRetry(instance, url, retries = 3) {
-  for (let i = 0; i < retries; i++) {
-    try {
-      return await instance(url);
-    } catch (err) {
-      if (err.response?.status === 429) {
-        logger.debug(`429 retry (${i + 1})`);
-        await delay(2000 * (i + 1));
-      } else {
-        throw err;
-      }
-    }
-  }
-  throw new Error('Max retries reached');
-}
 
 const pathMappings = {
   'Best (Daily)': '/best',
@@ -45,8 +30,12 @@ const pathMappings = {
 class XhamsterProvider extends Provider {
 
   constructor() {
-    super('https://xhamster.com', 'xhamster', 40);
-  }
+  super('https://xhamster.com', 'xhamster', 40);
+
+  this.browser = null;
+  this.context = null;
+  this.page = null;
+}
 
   static create() {
     return new XhamsterProvider();
@@ -68,39 +57,121 @@ getMode(catalogId = '') {
   return ''; // trending = homepage
 }
 
+async initBrowser() {
+  if (this.page) return;
+
+  this.browser = await chromium.launch({
+    headless: 'new',
+    args: [
+      '--no-sandbox',
+      '--disable-setuid-sandbox'
+    ]
+  });
+
+  this.context = await this.browser.newContext({
+    userAgent:
+      'Mozilla/5.0 (Linux; Android 16; 2412DPC0AI) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36',
+
+    viewport: {
+      width: 412,
+      height: 915
+    },
+
+    locale: 'en-US',
+
+    extraHTTPHeaders: {
+      'Accept-Language': 'en-US,en;q=0.9'
+    }
+  });
+
+  this.page = await this.context.newPage();
+
+  // 🔥 IMPORTANT
+  await this.page.goto(this.baseUrl, {
+    waitUntil: 'domcontentloaded',
+    timeout: 60000
+  });
+
+  // allow CF challenge to settle
+  await this.page.waitForTimeout(8000);
+
+  logger.info('XHamster browser initialized');
+}
+
   async fetchHtml(url) {
-    if (inFlight.has(url)) return inFlight.get(url);
+  if (inFlight.has(url)) {
+    return inFlight.get(url);
+  }
 
-    const promise = (async () => {
-      const cached = htmlCache.get(url);
-      if (cached && Date.now() - cached.time < HTML_TTL) {
-        return cached.data;
-      }
+  const promise = (async () => {
 
-      const html = await fetchWithRetry(
-        (u) => super.fetchHtml(u, {
-          headers: {
-            'User-Agent': 'Mozilla/5.0',
-            'Accept': 'text/html',
-            'Referer': 'https://xhamster.com/',
-            'Cookie': 'x_content_preference_index=straight; parental-control=yes'
-          }
-        }),
-        url
-      );
+    const cached = htmlCache.get(url);
 
-      htmlCache.set(url, { data: html, time: Date.now() });
-      return html;
-    })();
+    if (
+      cached &&
+      Date.now() - cached.time < HTML_TTL
+    ) {
+      return cached.data;
+    }
 
-    inFlight.set(url, promise);
+    await this.initBrowser();
 
     try {
-      return await promise;
-    } finally {
-      inFlight.delete(url);
+
+      await this.page.goto(url, {
+        waitUntil: 'domcontentloaded',
+        timeout: 60000
+      });
+
+      // 🔥 VERY IMPORTANT
+      await this.page.waitForTimeout(3000);
+
+      const html = await this.page.content();
+
+      // detect CF block
+      if (
+        html.includes('Just a moment') ||
+        html.includes('cf-mitigated')
+      ) {
+
+        logger.warn('Cloudflare challenge detected');
+
+        await this.page.waitForTimeout(10000);
+
+        const retryHtml = await this.page.content();
+
+        htmlCache.set(url, {
+          data: retryHtml,
+          time: Date.now()
+        });
+
+        return retryHtml;
+      }
+
+      htmlCache.set(url, {
+        data: html,
+        time: Date.now()
+      });
+
+      return html;
+
+    } catch (err) {
+
+      logger.error(err);
+
+      return '';
     }
+
+  })();
+
+  inFlight.set(url, promise);
+
+  try {
+    return await promise;
+  } finally {
+    inFlight.delete(url);
   }
+}
 
   getInitialUrl(catalogId) {
   const mode = this.getMode(catalogId);
@@ -142,11 +213,15 @@ getMode(catalogId = '') {
 }
 
   handlePagination(url, { extra: { skip } }) {
-  const page = this.page(skip);
-  if (!page || page === '1') return url.replace(/\/1\/?$/, '/');
+  const pageNum = super.page(skip);
+
+  if (!pageNum || pageNum === '1') {
+    return url.replace(/\/1\/?$/, '/');
+  }
 
   const base = url.replace(/\/$/, '').replace(/\/\d+$/, '');
-  return `${base}/${page}/`;
+
+  return `${base}/${pageNum}/`;
 }
 
   async fetchCatalog(baseUrl, genreName) {
@@ -428,6 +503,12 @@ metadataList.push(
         'User-Agent': 'Mozilla/5.0',
       },
     };
+  }
+
+  async destroy() {
+    try {
+      await this.browser?.close();
+    } catch {}
   }
 }
 
