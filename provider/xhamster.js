@@ -118,44 +118,41 @@ async initBrowser() {
 
     try {
 
-      await this.browserPage.goto(url, {
-  waitUntil: 'domcontentloaded',
-  timeout: 60000
-});
+  await this.browserPage.goto(url, {
+    waitUntil: 'domcontentloaded',
+    timeout: 60000
+  });
 
-// 🔥 VERY IMPORTANT
-await this.browserPage.waitForTimeout(10000);
+  // allow page/js/cf to settle
+  await this.browserPage.waitForTimeout(10000);
 
-const retryHtml = await this.browserPage.content();
+  let html = await this.browserPage.content();
 
-      // detect CF block
-      if (
-        html.includes('Just a moment') ||
-        html.includes('cf-mitigated')
-      ) {
+  logger.info(`Fetched HTML length: ${html.length}`);
 
-        logger.warn('Cloudflare challenge detected');
+  // detect CF block
+  if (
+    html.includes('Just a moment') ||
+    html.includes('cf-mitigated')
+  ) {
 
-        await this.page.waitForTimeout(10000);
+    logger.warn('Cloudflare challenge detected');
 
-        const retryHtml = await this.page.content();
+    await this.browserPage.waitForTimeout(10000);
 
-        htmlCache.set(url, {
-          data: retryHtml,
-          time: Date.now()
-        });
+    html = await this.browserPage.content();
 
-        return retryHtml;
-      }
+    logger.info(`Retry HTML length: ${html.length}`);
+  }
 
-      htmlCache.set(url, {
-        data: html,
-        time: Date.now()
-      });
+  htmlCache.set(url, {
+    data: html,
+    time: Date.now()
+  });
 
-      return html;
+  return html;
 
-    } catch (err) {
+} catch (err) {
 
       logger.error(err);
 
