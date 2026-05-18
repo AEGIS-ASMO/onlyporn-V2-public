@@ -5,7 +5,7 @@ const xhamsterCatalogs = require('./xhamster');
 const { catalogs: epornerCatalogs } = require('./eporner');
 const xvideosCatalog = require('./xvideos.json');
 const xnxxCatalog = require('./xnxx.json');
-const freepornvideos catalog = require('./freepornvideos.json');
+const freepornvideosCatalog = require('./freepornvideos.json');
 
 function randomize(catalogs) {
   const arr = catalogs.map((_e, i) => i);
