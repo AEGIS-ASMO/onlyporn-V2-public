@@ -20,14 +20,23 @@ async function fetchWithRetry(instance, url, retries = 3) {
     try {
       return await instance(url);
     } catch (err) {
+
+      logger.warn({
+        url,
+        retry: i + 1,
+        status: err?.response?.status,
+        message: err?.message
+      }, 'Fetch failed');
+
       if (err.response?.status === 429) {
-        logger.debug(`429 retry (${i + 1})`);
+        logger.warn(`429 retry (${i + 1})`);
         await delay(2000 * (i + 1));
       } else {
         throw err;
       }
     }
   }
+
   throw new Error('Max retries reached');
 }
 
@@ -60,36 +69,87 @@ class XhamsterProvider extends Provider {
       .replace(/[^a-z0-9-]/g, '');
   }
 
-getMode(catalogId = '') {
-  const id = catalogId.toLowerCase();
+  getMode(catalogId = '') {
+    const id = catalogId.toLowerCase();
 
-  if (id.includes('best')) return 'best';
+    if (id.includes('best')) return 'best';
 
-  return ''; // trending = homepage
-}
+    return '';
+  }
 
   async fetchHtml(url) {
-    if (inFlight.has(url)) return inFlight.get(url);
+
+    if (inFlight.has(url)) {
+      logger.debug({ url }, 'Using in-flight request');
+      return inFlight.get(url);
+    }
 
     const promise = (async () => {
+
       const cached = htmlCache.get(url);
-      if (cached && Date.now() - cached.time < HTML_TTL) {
+
+      if (
+        cached &&
+        Date.now() - cached.time < HTML_TTL
+      ) {
+
+        logger.debug({
+          url,
+          age: Date.now() - cached.time
+        }, 'Using cached HTML');
+
         return cached.data;
       }
+
+      logger.info({ url }, 'Fetching HTML');
 
       const html = await fetchWithRetry(
         (u) => super.fetchHtml(u, {
           headers: {
-            'User-Agent': 'Mozilla/5.0',
-            'Accept': 'text/html',
-            'Referer': 'https://xhamster.com/',
-            'Cookie': 'x_content_preference_index=straight; parental-control=yes'
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
+
+            'Accept':
+              'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+
+            'Accept-Language':
+              'en-US,en;q=0.9',
+
+            'Referer':
+              'https://xhamster.com/',
+
+            'Cache-Control':
+              'no-cache',
+
+            'Pragma':
+              'no-cache',
+
+            'Cookie':
+              [
+                'x_content_preference_index=straight',
+                'parental-control=yes',
+                'xh_viewedTutorials=true'
+              ].join('; ')
           }
         }),
         url
       );
 
-      htmlCache.set(url, { data: html, time: Date.now() });
+      logger.info({
+        url,
+        htmlLength: html?.length || 0,
+        hasInitials: html.includes('window.initials'),
+        hasVideoThumbs: html.includes('videoThumbProps'),
+        hasCloudflare: html.includes('Just a moment'),
+        hasCaptcha: html.includes('captcha'),
+        hasForbidden: html.includes('Access denied')
+      }, 'HTML fetched');
+
+      htmlCache.set(url, {
+        data: html,
+        time: Date.now()
+      });
+
       return html;
     })();
 
@@ -103,124 +163,214 @@ getMode(catalogId = '') {
   }
 
   getInitialUrl(catalogId) {
-  const mode = this.getMode(catalogId);
+    const mode = this.getMode(catalogId);
 
-  return mode
-    ? `${this.baseUrl}/${mode}`
-    : this.baseUrl;
-}
+    return mode
+      ? `${this.baseUrl}/${mode}`
+      : this.baseUrl;
+  }
 
   handleSearch({ extra: { search: keyword } }) {
     return `${this.baseUrl}/search/${encodeURIComponent(keyword)}/`;
   }
 
   handleGenre({ id, extra: { genre } }) {
-  const mode = this.getMode(id);
 
-  if (!genre) return this.getInitialUrl(id);
+    const mode = this.getMode(id);
 
-  const slug = this.toSlug(genre);
+    if (!genre) return this.getInitialUrl(id);
 
-  // 🔥 SPECIAL CASES
-  if (slug === '4k') {
-    return mode
-      ? `${this.baseUrl}/4k/${mode}`
-      : `${this.baseUrl}/4k`;
+    const slug = this.toSlug(genre);
+
+    if (slug === '4k') {
+      return mode
+        ? `${this.baseUrl}/4k/${mode}`
+        : `${this.baseUrl}/4k`;
+    }
+
+    if (pathMappings[genre]) {
+      return this.baseUrl + pathMappings[genre];
+    }
+
+    if (!mode) {
+      return `${this.baseUrl}/categories/${slug}`;
+    }
+
+    return `${this.baseUrl}/categories/${slug}/${mode}`;
   }
-
-  if (pathMappings[genre]) {
-    return this.baseUrl + pathMappings[genre];
-  }
-
-  // ✅ Trending
-  if (!mode) {
-    return `${this.baseUrl}/categories/${slug}`;
-  }
-
-  // ✅ Best
-  return `${this.baseUrl}/categories/${slug}/${mode}`;
-}
 
   handlePagination(url, { extra: { skip } }) {
-  const page = this.page(skip);
-  if (!page || page === '1') return url.replace(/\/1\/?$/, '/');
 
-  const base = url.replace(/\/$/, '').replace(/\/\d+$/, '');
-  return `${base}/${page}/`;
-}
+    const page = this.page(skip);
+
+    if (!page || page === '1') {
+      return url.replace(/\/1\/?$/, '/');
+    }
+
+    const base = url
+      .replace(/\/$/, '')
+      .replace(/\/\d+$/, '');
+
+    return `${base}/${page}/`;
+  }
 
   async fetchCatalog(baseUrl, genreName) {
 
+    logger.info({
+      baseUrl,
+      genreName
+    }, 'Fetching catalog');
+
     const cacheKey = `${baseUrl}-${genreName}`;
+
     const cached = catalogCache.get(cacheKey);
 
-    if (cached && Date.now() - cached.time < CATALOG_TTL) {
+    if (
+      cached &&
+      Date.now() - cached.time < CATALOG_TTL
+    ) {
+
+      logger.debug({
+        cacheKey
+      }, 'Using cached catalog');
+
       return cached.data;
     }
 
     const globalSeen = new Set();
+
     let allVideos = [];
 
     const base = baseUrl.replace(/\/$/, '');
 
-    // 🔥 PAGE 1
     try {
+
+      logger.info({
+        url: base
+      }, 'Fetching catalog page 1');
+
       const html = await this.fetchHtml(base);
-      const vids = this.getCatalogMetas(html, globalSeen);
+
+      const vids = this.getCatalogMetas(
+        html,
+        globalSeen
+      );
+
+      logger.info({
+        count: vids.length
+      }, 'Page 1 parsed');
+
       allVideos.push(...vids);
+
     } catch (e) {
-      logger.debug('HTML fetch failed');
+
+      logger.error({
+        error: e.message
+      }, 'Page 1 failed');
     }
 
-    // 🔥 PAGE 2 ONLY (max)
     if (allVideos.length < this.limit) {
+
       try {
-        const html = await this.fetchHtml(`${base}/2/`);
-        const vids = this.getCatalogMetas(html, globalSeen);
+
+        const page2 = `${base}/2/`;
+
+        logger.info({
+          url: page2
+        }, 'Fetching catalog page 2');
+
+        const html = await this.fetchHtml(page2);
+
+        const vids = this.getCatalogMetas(
+          html,
+          globalSeen
+        );
+
+        logger.info({
+          count: vids.length
+        }, 'Page 2 parsed');
+
         allVideos.push(...vids);
-      } catch {}
+
+      } catch (e) {
+
+        logger.error({
+          error: e.message
+        }, 'Page 2 failed');
+      }
     }
 
-    // ⚡ OPTIONAL API BACKFILL (only if very low results)
-    if (allVideos.length < 20 && genreName) {
+    if (
+      allVideos.length < 20 &&
+      genreName
+    ) {
+
       const slug = this.toSlug(genreName);
 
       try {
-        const apiUrl = `https://xhamster.com/api/v4/videos?category=${slug}&size=60`;
+
+        const apiUrl =
+          `https://xhamster.com/api/v4/videos?category=${slug}&size=60`;
+
+        logger.info({
+          apiUrl
+        }, 'Using API backfill');
+
         const res = await fetch(apiUrl);
+
         const json = await res.json();
 
         for (const v of json?.videos || []) {
-  const url = v.url || v.pageURL;
-  if (!url || !url.includes('/videos/')) continue;
-  if (globalSeen.has(url)) continue;
 
-  const titleLower = (v.title || '').toLowerCase();
+          const url = v.url || v.pageURL;
 
-  // 🚫 FILTER VR HERE TOO
-  if (/\bvr\b/.test(titleLower)) continue;
-  if (titleLower.includes('virtual reality')) continue;
+          if (!url) continue;
+          if (!url.includes('/videos/')) continue;
+          if (globalSeen.has(url)) continue;
 
-  allVideos.push(
-  new meta.MetaPreview(
-    url,
-    'movie',
-    v.title,
-    v.thumbURL || v.thumb,
-    {
-      posterShape: 'landscape'
+          const titleLower =
+            (v.title || '').toLowerCase();
+
+          if (/\bvr\b/.test(titleLower)) continue;
+          if (titleLower.includes('virtual reality')) continue;
+
+          allVideos.push(
+            new meta.MetaPreview(
+              url,
+              'movie',
+              v.title,
+              v.thumbURL || v.thumb,
+              {
+                posterShape: 'landscape'
+              }
+            )
+          );
+
+          globalSeen.add(url);
+
+          if (allVideos.length >= this.limit) {
+            break;
+          }
+        }
+
+        logger.info({
+          count: allVideos.length
+        }, 'API backfill complete');
+
+      } catch (e) {
+
+        logger.error({
+          error: e.message
+        }, 'API backfill failed');
+      }
     }
-  )
-);
 
-  globalSeen.add(url);
+    const finalData =
+      allVideos.slice(0, this.limit);
 
-  if (allVideos.length >= this.limit) break;
-}
-      } catch {}
-    }
-
-    const finalData = allVideos.slice(0, this.limit);
+    logger.info({
+      finalCount: finalData.length
+    }, 'Catalog complete');
 
     catalogCache.set(cacheKey, {
       data: finalData,
@@ -231,191 +381,329 @@ getMode(catalogId = '') {
   }
 
   getCatalogMetas(html, seen = new Set()) {
-    if (!html || html.length < 1000) return [];
+
+    if (!html || html.length < 1000) {
+
+      logger.warn({
+        htmlLength: html?.length || 0
+      }, 'HTML too small or empty');
+
+      return [];
+    }
+
+    logger.info({
+      htmlLength: html.length,
+      hasInitials: html.includes('window.initials'),
+      hasVideoThumbProps: html.includes('videoThumbProps')
+    }, 'Parsing catalog HTML');
 
     const metadataList = [];
 
-    const match = html.match(/window\.initials\s*=\s*(\{.*?\});/s);
+    try {
 
-    if (match) {
-      try {
-        const json = JSON.parse(match[1]);
-        const videos = [];
-        const visited = new WeakSet();
+      const start =
+        html.indexOf('window.initials=');
 
-        const extract = (obj, depth = 0) => {
-          if (!obj || typeof obj !== 'object') return;
-          if (depth > 6) return;
-          if (visited.has(obj)) return;
-          visited.add(obj);
+      if (start === -1) {
 
-          if (Array.isArray(obj)) {
-            for (const i of obj) extract(i, depth + 1);
-            return;
-          }
+        logger.warn(
+          'window.initials not found'
+        );
 
-          if (
-  obj.pageURL &&
-  obj.title &&
-  (obj.imageURL || obj.thumbURL)
-) {
-  if (!obj.pageURL.includes('/videos/')) return;
+        return [];
+      }
 
-  // 🚫 FILTER OUT VR
-  const title = obj.title.toLowerCase();
+      const end =
+        html.indexOf('</script>', start);
 
-// 🚫 safer VR detection
-if (obj.isVR === true) return;
-if (/\bvr\b/.test(title)) return;
-if (title.includes('virtual reality')) return;
+      if (end === -1) {
 
-  // 🚫 OPTIONAL: filter vertical / weird formats
-  if (obj.isVertical === true) return;
+        logger.warn(
+          'initials script end not found'
+        );
 
-  videos.push(obj);
-            if (videos.length >= this.limit * 2) return;
-          }
+        return [];
+      }
 
-          for (const k in obj) extract(obj[k], depth + 1);
-        };
+      const raw = html
+        .slice(start, end)
+        .replace('window.initials=', '')
+        .trim();
 
-        extract(json);
+      logger.info({
+        rawLength: raw.length
+      }, 'Extracted raw initials');
 
-        for (const v of videos) {
-          if (seen.has(v.pageURL)) continue;
+      const json = JSON.parse(raw);
 
-          let poster = v.thumbURL || v.imageURL;
-          if (poster && !poster.startsWith('http')) {
-            poster = this.baseUrl + poster;
-          }
+      const videos =
+        json?.layoutPage
+          ?.videoListProps
+          ?.videoThumbProps || [];
 
-          metadataList.push(
-            new meta.MetaPreview(
-              v.pageURL,
-              'movie',
-              v.title,
-              poster,
-              {
-      posterShape: 'landscape'
-    }
-            )
-          );
+      logger.info({
+        videosFound: videos.length
+      }, 'Direct video extraction');
 
-          seen.add(v.pageURL);
+      for (const v of videos) {
+
+        if (!v.pageURL) continue;
+        if (seen.has(v.pageURL)) continue;
+
+        const title =
+          (v.title || '').toLowerCase();
+
+        if (v.isVR === true) continue;
+        if (/\bvr\b/.test(title)) continue;
+        if (title.includes('virtual reality')) continue;
+
+        let poster =
+          v.thumbURL || v.imageURL;
+
+        if (
+          poster &&
+          !poster.startsWith('http')
+        ) {
+          poster = this.baseUrl + poster;
         }
 
-        // ✅ STOP if JSON worked
-        if (metadataList.length) return metadataList;
+        logger.debug({
+          title: v.title,
+          pageURL: v.pageURL
+        }, 'Found video');
 
-      } catch {}
+        metadataList.push(
+          new meta.MetaPreview(
+            v.pageURL,
+            'movie',
+            v.title,
+            poster,
+            {
+              posterShape: 'landscape'
+            }
+          )
+        );
+
+        seen.add(v.pageURL);
+
+        if (
+          metadataList.length >= this.limit
+        ) {
+          break;
+        }
+      }
+
+      logger.info({
+        count: metadataList.length
+      }, 'Catalog parse complete');
+
+      if (metadataList.length) {
+        return metadataList;
+      }
+
+    } catch (e) {
+
+      logger.error({
+        error: e.message
+      }, 'JSON parse failed');
     }
 
-    // 🔻 FALLBACK (only if JSON failed)
+    logger.warn(
+      'Falling back to Cheerio parser'
+    );
+
     const $ = load(html);
 
     $('.thumb-list__item, .video-thumb').each((_, el) => {
-      const $a = $(el).find('a').first();
+
+      const $a =
+        $(el).find('a').first();
 
       let url = $a.attr('href');
+
       if (!url) return;
       if (!url.includes('/videos/')) return;
 
-      if (!url.startsWith('http')) url = this.baseUrl + url;
+      if (!url.startsWith('http')) {
+        url = this.baseUrl + url;
+      }
+
       if (seen.has(url)) return;
 
       seen.add(url);
 
-      const $img = $a.find('img').first();
+      const $img =
+        $a.find('img').first();
 
       let poster =
         $img.attr('data-src') ||
         $img.attr('src');
 
-      if (poster && !poster.startsWith('http')) {
+      if (
+        poster &&
+        !poster.startsWith('http')
+      ) {
         poster = this.baseUrl + poster;
       }
 
-      const titleRaw = $img.attr('alt') || $a.attr('title') || '';
-const titleLower = titleRaw.toLowerCase();
+      const titleRaw =
+        $img.attr('alt') ||
+        $a.attr('title') ||
+        '';
 
-if (!titleRaw) return;
+      const titleLower =
+        titleRaw.toLowerCase();
 
-// filter using lowercase
-if (/\bvr\b/.test(titleLower) || titleLower.includes('virtual reality')) return;
+      if (!titleRaw) return;
 
-// ✅ keep original title
-metadataList.push(
-  new meta.MetaPreview(
-    url,
-    'movie',
-    titleRaw,
-    poster,
-    {
-      posterShape: 'landscape'
-    }
-  )
-);
+      if (/\bvr\b/.test(titleLower)) return;
+      if (titleLower.includes('virtual reality')) return;
+
+      metadataList.push(
+        new meta.MetaPreview(
+          url,
+          'movie',
+          titleRaw,
+          poster,
+          {
+            posterShape: 'landscape'
+          }
+        )
+      );
     });
+
+    logger.info({
+      count: metadataList.length
+    }, 'Fallback parser complete');
 
     return metadataList;
   }
 
   async getMetadata(args) {
+
     let { id } = args;
-    if (!id.startsWith('http')) id = this.baseUrl + id;
+
+    if (!id.startsWith('http')) {
+      id = this.baseUrl + id;
+    }
+
+    logger.info({
+      id
+    }, 'Fetching metadata');
 
     const cached = metaCache.get(id);
-    if (cached && Date.now() - cached.time < META_TTL) return cached.data;
+
+    if (
+      cached &&
+      Date.now() - cached.time < META_TTL
+    ) {
+
+      logger.debug({
+        id
+      }, 'Using cached metadata');
+
+      return cached.data;
+    }
 
     const html = await this.fetchHtml(id);
-    const data = this.parseVideoPage({ id, html });
 
-    metaCache.set(id, { data, time: Date.now() });
+    const data = this.parseVideoPage({
+      id,
+      html
+    });
+
+    metaCache.set(id, {
+      data,
+      time: Date.now()
+    });
+
     return data;
   }
 
   parseVideoPage({ id, html }) {
-    const match =
-      html.match(/window\.initials\s*=\s*(\{.*?\});/) ||
-      html.match(/window\.initials\s*=\s*JSON\.parse\("(.+?)"\)/);
 
-    if (!match) return {};
-
-    let json;
     try {
-      if (match[1].startsWith('{')) {
-        json = JSON.parse(match[1]);
-      } else {
-        const decoded = match[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\');
-        json = JSON.parse(decoded);
+
+      const start =
+        html.indexOf('window.initials=');
+
+      if (start === -1) {
+        logger.warn({
+          id
+        }, 'window.initials missing');
+
+        return {};
       }
-    } catch {
+
+      const end =
+        html.indexOf('</script>', start);
+
+      if (end === -1) {
+        logger.warn({
+          id
+        }, 'script end missing');
+
+        return {};
+      }
+
+      const raw = html
+        .slice(start, end)
+        .replace('window.initials=', '')
+        .trim();
+
+      const json = JSON.parse(raw);
+
+      const title =
+        json?.videoEntity?.title ||
+        json?.videoModel?.title;
+
+      const description =
+        json?.videoModel?.description ||
+        title;
+
+      const poster =
+        json?.videoModel?.thumbURL;
+
+      let streamUrl =
+        json?.xplayerSettings?.sources?.hls?.h264?.url ||
+        json?.xplayerSettings?.sources?.mp4?.high?.url;
+
+      if (
+        streamUrl &&
+        !streamUrl.startsWith('http')
+      ) {
+        streamUrl = null;
+      }
+
+      logger.info({
+        id,
+        title,
+        hasStream: !!streamUrl
+      }, 'Metadata parsed');
+
+      return new meta.MetaResponse(
+        id,
+        Provider.TYPE,
+        title,
+        {
+          videoPageUrl: streamUrl,
+          description,
+          poster,
+          background: poster,
+          posterShape: 'landscape',
+          genres: []
+        }
+      );
+
+    } catch (e) {
+
+      logger.error({
+        id,
+        error: e.message
+      }, 'Metadata parse failed');
+
       return {};
     }
-
-    const title = json?.videoEntity?.title || json?.videoModel?.title;
-    const description = json?.videoModel?.description || title;
-    const poster = json?.videoModel?.thumbURL;
-
-    let streamUrl =
-      json?.xplayerSettings?.sources?.hls?.h264?.url ||
-      json?.xplayerSettings?.sources?.mp4?.high?.url;
-
-    if (streamUrl && !streamUrl.startsWith('http')) streamUrl = null;
-
-    return new meta.MetaResponse(
-      id,
-      Provider.TYPE,
-      title,
-      {
-        videoPageUrl: streamUrl,
-        description,
-        poster,
-        background: poster,
-        posterShape: 'landscape',
-        genres: []
-      }
-    );
   }
 
   transformStream(url, stream) {
