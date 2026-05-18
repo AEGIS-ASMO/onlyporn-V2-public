@@ -1,48 +1,46 @@
 {
-  type: 'movie',
-  name: 'OnlyPorn: FreePornVideos',
-  id: 'freepornvideos',
-  posterShape: 'landscape',
-
-  extra: [
+  "type": "movie",
+  "name": "OnlyPorn: FreePornVideos",
+  "id": "freepornvideos",
+  "posterShape": "landscape",
+  "extra": [
     {
-      name: 'search'
+      "name": "search"
     },
     {
-      name: 'genre',
-      options: [
-        'Latest Updates',
-        'Most Popular',
-        'Top Rated',
+      "name": "genre",
+      "options": [
+        "Latest Updates",
+        "Most Popular",
+        "Top Rated",
 
-        'Brazzers',
-        'NewSensations',
-        'ItsPOV',
-        'FakeHub',
-        'MYLF',
-        'Evil Angel',
-        'Hentaied',
-        'Adult Time',
-        'Nubiles',
-        'Mofos',
-        'Tushy',
-        'Woodman Casting X',
-        'TeamSkeet',
-        'XEmpire',
-        'BangBros',
-        'SexyHub',
-        'Family Strokes',
-        'Naughty America'
+        "Brazzers",
+        "NewSensations",
+        "ItsPOV",
+        "FakeHub",
+        "MYLF",
+        "Evil Angel",
+        "Hentaied",
+        "Adult Time",
+        "Nubiles",
+        "Mofos",
+        "Tushy",
+        "Woodman Casting X",
+        "TeamSkeet",
+        "XEmpire",
+        "BangBros",
+        "SexyHub",
+        "Family Strokes",
+        "Naughty America"
       ]
     },
     {
-      name: 'skip'
+      "name": "skip"
     }
   ],
-
-  extraSupported: [
-    'search',
-    'genre',
-    'skip'
+  "extraSupported": [
+    "search",
+    "genre",
+    "skip"
   ]
 }
