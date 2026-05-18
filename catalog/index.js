@@ -5,6 +5,7 @@ const xhamsterCatalogs = require('./xhamster');
 const { catalogs: epornerCatalogs } = require('./eporner');
 const xvideosCatalog = require('./xvideos.json');
 const xnxxCatalog = require('./xnxx.json');
+const freepornvideos catalog = require('./freepornvideos.json');
 
 function randomize(catalogs) {
   const arr = catalogs.map((_e, i) => i);
@@ -12,6 +13,7 @@ function randomize(catalogs) {
 }
 
 const catalogNames = [
+  'freepornvideos',
   'spankbang',
   'porntrex',
   'xhamster',
@@ -26,7 +28,8 @@ const catalogs = [
   ...xhamsterCatalogs,
   porntrexCatalog,
   xvideosCatalog,
-  xnxxCatalog
+  xnxxCatalog,
+  freepornvideosCatalog
 ];
 
 const addonEnabled = (id) => {
