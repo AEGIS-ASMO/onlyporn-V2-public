@@ -1,3 +1,4 @@
+const axios = require('axios');
 const { load } = require('cheerio');
 const logger = require('../logger');
 const { meta } = require('../model');
@@ -93,7 +94,7 @@ class FreePornVideosProvider extends Provider {
           'Using FlareSolverr'
         );
 
-        const response = await this.client.post(
+        const response = await axios.post(
           `${process.env.FLARESOLVERR_URL}/v1`,
           {
             cmd: 'request.get',
