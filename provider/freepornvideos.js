@@ -15,9 +15,30 @@ const inFlight = new Map();
 
 const QUALITY_REGEX = /(\d{3,4})[pm]?\.mp4/i;
 
+const NETWORKS = [
+  ['Brazzers', 'brazzers-com'],
+  ['NewSensations', 'newsensations-com'],
+  ['ItsPOV', 'it-s-pov'],
+  ['FakeHub', 'fakehub'],
+  ['MYLF', 'mylf-com'],
+  ['Evil Angel', 'evil-angel'],
+  ['Hentaied', 'hentaied-com'],
+  ['Adult Time', 'adult-time'],
+  ['Nubiles', 'nubiles-porn-com'],
+  ['Mofos', 'mofos-com'],
+  ['Tushy', 'tushy-com'],
+  ['Woodman Casting X', 'woodman-casting-x'],
+  ['TeamSkeet', 'teamskeet-com'],
+  ['XEmpire', 'xempire'],
+  ['BangBros', 'bangbros'],
+  ['SexyHub', 'sexyhub-com'],
+  ['Family Strokes', 'family-strokes'],
+  ['Naughty America', 'naughtyamerica-com']
+];
+
 const cleanTitle = (title = '') =>
   title
-    .replace(/free porn videos/i, '')
+    .replace(/free porn videos/gi, '')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -32,6 +53,20 @@ class FreePornVideosProvider extends Provider {
 
   static create() {
     return new FreePornVideosProvider();
+  }
+
+  normalizeUrl(url) {
+    if (!url) return null;
+
+    if (url.startsWith('//')) {
+      return `https:${url}`;
+    }
+
+    if (url.startsWith('/')) {
+      return `${this.baseUrl}${url}`;
+    }
+
+    return url;
   }
 
   async fetchHtml(url) {
@@ -54,9 +89,12 @@ class FreePornVideosProvider extends Provider {
             'User-Agent':
               'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
             Referer: this.baseUrl,
+            Origin: this.baseUrl,
             Accept:
               'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-            'Accept-Language': 'en-US,en;q=0.9'
+            'Accept-Language': 'en-US,en;q=0.9',
+            'Cache-Control': 'no-cache',
+            Pragma: 'no-cache'
           }
         });
 
@@ -96,19 +134,27 @@ class FreePornVideosProvider extends Provider {
   handleGenre(args) {
     const genre = args.extra.genre;
 
-    if (!genre) {
-      return this.getInitialUrl();
+    if (!genre || genre === 'Latest Updates') {
+      return `${this.baseUrl}/latest-updates/`;
     }
 
-    if (genre === 'most-popular') {
+    if (genre === 'Most Popular') {
       return `${this.baseUrl}/most-popular/`;
     }
 
-    if (genre === 'top-rated') {
+    if (genre === 'Top Rated') {
       return `${this.baseUrl}/top-rated/`;
     }
 
-    return `${this.baseUrl}/categories/${genre}/`;
+    const network = NETWORKS.find(
+      ([name]) => name.toLowerCase() === genre.toLowerCase()
+    );
+
+    if (network) {
+      return `${this.baseUrl}/networks/${network[1]}/`;
+    }
+
+    return this.getInitialUrl();
   }
 
   handlePagination(url, { extra: { skip = 0 } }) {
@@ -121,28 +167,18 @@ class FreePornVideosProvider extends Provider {
     return url.replace(/\/?$/, `/${page}/`);
   }
 
-  normalizeUrl(url) {
-    if (!url) return null;
-
-    if (url.startsWith('//')) {
-      return `https:${url}`;
-    }
-
-    if (url.startsWith('/')) {
-      return `${this.baseUrl}${url}`;
-    }
-
-    return url;
-  }
-
   getCatalogMetas(html) {
     const $ = load(html);
 
     const metas = [];
     const seen = new Set();
 
-    $('a[href*="/videos/"]').each((_, el) => {
-      const href = $(el).attr('href');
+    $('article').each((_, article) => {
+      const link = $(article)
+        .find('a[href*="/videos/"]')
+        .first();
+
+      const href = link.attr('href');
 
       if (!href || !href.includes('/videos/')) {
         return;
@@ -158,24 +194,24 @@ class FreePornVideosProvider extends Provider {
 
       seen.add(id);
 
-      const parent = $(el).closest('article, .item, .thumb, .thumb-item, li, div');
-
       let title =
-        $(el).attr('title') ||
-        parent.find('img').attr('alt') ||
-        parent.find('.title').text() ||
-        parent.find('h2').text() ||
-        parent.find('h3').text() ||
+        link.attr('title') ||
+        $(article).find('img').attr('alt') ||
+        $(article).find('.title').text() ||
+        $(article).find('h2').text() ||
+        $(article).find('h3').text() ||
         'Video';
 
       title = cleanTitle(title);
 
       let poster =
-        parent.find('img').attr('data-src') ||
-        parent.find('img').attr('src') ||
-        parent.find('img').attr('data-original');
+        $(article).find('img').attr('data-webp') ||
+        $(article).find('img').attr('data-src') ||
+        $(article).find('img').attr('src') ||
+        $(article).find('img').attr('data-original');
 
-      poster = this.normalizeUrl(poster) || DEFAULT_POSTER;
+      poster =
+        this.normalizeUrl(poster) || DEFAULT_POSTER;
 
       metas.push(
         new meta.MetaPreview(
@@ -190,7 +226,12 @@ class FreePornVideosProvider extends Provider {
       );
     });
 
-    logger.debug({ count: metas.length }, 'FreePornVideos catalog parsed');
+    logger.debug(
+      {
+        count: metas.length
+      },
+      'FreePornVideos catalog parsed'
+    );
 
     return metas;
   }
@@ -239,22 +280,19 @@ class FreePornVideosProvider extends Provider {
       ) || DEFAULT_POSTER;
 
     const genres = [];
-
-    $('a[href*="/categories/"]').each((_, el) => {
-      const text = $(el).text().trim();
-
-      if (text && !genres.includes(text)) {
-        genres.push(text);
-      }
-    });
-
     const links = [];
 
     $('a[href*="/categories/"]').each((_, el) => {
-      const href = $(el).attr('href');
       const text = $(el).text().trim();
+      const href = $(el).attr('href');
 
-      if (!href || !text) return;
+      if (!text || !href) {
+        return;
+      }
+
+      if (!genres.includes(text)) {
+        genres.push(text);
+      }
 
       links.push(
         new meta.MetaLink(
@@ -265,36 +303,71 @@ class FreePornVideosProvider extends Provider {
       );
     });
 
+    const studios = [];
+
+    $('a[href*="/networks/"]').each((_, el) => {
+      const text = $(el).text().trim();
+      const href = $(el).attr('href');
+
+      if (!text || !href) {
+        return;
+      }
+
+      if (!studios.includes(text)) {
+        studios.push(text);
+      }
+
+      links.push(
+        new meta.MetaLink(
+          text,
+          'Studio',
+          this.normalizeUrl(href)
+        )
+      );
+    });
+
     const streamMap = new Map();
 
     const patterns = [
-      /https?:\\/\\/[^'"\\s]+?_2160m?\\.mp4[^'"\\s]*/gi,
-      /https?:\\/\\/[^'"\\s]+?_1440m?\\.mp4[^'"\\s]*/gi,
-      /https?:\\/\\/[^'"\\s]+?_1080m?\\.mp4[^'"\\s]*/gi,
-      /https?:\\/\\/[^'"\\s]+?_720m?\\.mp4[^'"\\s]*/gi,
-      /https?:\\/\\/[^'"\\s]+?_480m?\\.mp4[^'"\\s]*/gi,
-      /https?:\\/\\/[^'"\\s]+?_360m?\\.mp4[^'"\\s]*/gi,
-      /https?:\\/\\/[^'"\\s]+?\.m3u8[^'"\\s]*/gi,
-      /https?:\\/\\/[^'"\\s]+?get_file[^'"\\s]+/gi
+      /https?:\/\/[^'"\\\s]+?_2160m?\.mp4[^'"\\\s]*/gi,
+      /https?:\/\/[^'"\\\s]+?_1440m?\.mp4[^'"\\\s]*/gi,
+      /https?:\/\/[^'"\\\s]+?_1080m?\.mp4[^'"\\\s]*/gi,
+      /https?:\/\/[^'"\\\s]+?_720m?\.mp4[^'"\\\s]*/gi,
+      /https?:\/\/[^'"\\\s]+?_480m?\.mp4[^'"\\\s]*/gi,
+      /https?:\/\/[^'"\\\s]+?_360m?\.mp4[^'"\\\s]*/gi,
+      /https?:\/\/[^'"\\\s]+?\.m3u8[^'"\\\s]*/gi,
+      /https?:\/\/[^'"\\\s]+?fpvcdn\.com[^'"\\\s]+/gi,
+      /https?:\/\/[^'"\\\s]+?ahcdn\.com[^'"\\\s]+/gi
     ];
 
     for (const pattern of patterns) {
       const matches = html.match(pattern) || [];
 
-      for (const match of matches) {
-        let url = match
+      for (let url of matches) {
+        url = url
           .replace(/\\u002F/g, '/')
-          .replace(/\\\//g, '/');
+          .replace(/\\\//g, '/')
+          .replace(/&amp;/g, '&');
 
-        if (!url.startsWith('http')) continue;
+        if (!url.startsWith('http')) {
+          continue;
+        }
+
+        if (url.includes('/get_file/')) {
+          continue;
+        }
+
+        let quality = 'unknown';
 
         const qualityMatch = url.match(QUALITY_REGEX);
 
-        const quality = qualityMatch
-          ? `${qualityMatch[1]}p`
-          : url.includes('.m3u8')
-            ? 'auto'
-            : 'unknown';
+        if (qualityMatch) {
+          quality = `${qualityMatch[1]}p`;
+        }
+
+        if (url.includes('.m3u8')) {
+          quality = 'auto';
+        }
 
         if (!streamMap.has(quality)) {
           streamMap.set(quality, url);
@@ -307,10 +380,11 @@ class FreePornVideosProvider extends Provider {
     for (const [quality, url] of streamMap.entries()) {
       streams.push({
         name: `FreePornVideos ${quality}`,
-        quality,
         title: cleanTitle(title),
+        quality,
         url,
         behaviorHints: {
+          bingeGroup: 'freepornvideos',
           notWebReady: false
         }
       });
@@ -318,7 +392,7 @@ class FreePornVideosProvider extends Provider {
 
     streams.sort((a, b) => {
       const getQ = (q) => {
-        if (q === 'auto') return 99999;
+        if (q === 'auto') return -1;
         return parseInt(q) || 0;
       };
 
@@ -334,7 +408,7 @@ class FreePornVideosProvider extends Provider {
         background: poster,
         poster,
         posterShape: 'landscape',
-        genres,
+        genres: [...genres, ...studios],
         links
       }
     );
@@ -375,7 +449,10 @@ class FreePornVideosProvider extends Provider {
     }
 
     if (!parsed.streams || !parsed.streams.length) {
-      logger.warn({ id }, 'No streams extracted');
+      logger.warn(
+        { id },
+        'No streams extracted'
+      );
 
       return {
         streams: []
@@ -389,7 +466,8 @@ class FreePornVideosProvider extends Provider {
         quality: stream.quality,
         name: stream.name,
         behaviorHints: {
-          bingeGroup: 'freepornvideos'
+          bingeGroup: 'freepornvideos',
+          notWebReady: false
         }
       }))
     };
