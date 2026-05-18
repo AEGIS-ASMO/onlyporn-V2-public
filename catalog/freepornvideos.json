@@ -1,0 +1,42 @@
+{
+  "type": "movie",
+  "name": "OnlyPorn: FreePornVideos",
+  "id": "freepornvideos",
+  "posterShape": "landscape",
+  "extra": [
+    {
+      "name": "search"
+    },
+    {
+      "name": "genre",
+      "options": [
+        "NewSensations.com",
+        "Brazzers.com",
+        "ItsPOV.com",
+        "Fakehub.com",
+        "Mylf.com",
+        "EvilAngel.com",
+        "Hentaied.com",
+        "Adulttime.com",
+        "NubilesPorn.com",
+        "Mofos.com",
+        "Tushy.com",
+        "WoodmanCastingX.com",
+        "Teamskeet.com",
+        "XEmpire.com",
+        "Bang bros.com",
+        "SexyHub.com",
+        "FamilyStrokes.com",
+        "NaughtyAmerica.com"
+      ]
+    },
+    {
+      "name": "skip"
+    }
+  ],
+  "extraSupported": [
+    "search",
+    "genre",
+    "skip"
+  ]
+}
