@@ -70,21 +70,56 @@ class FreePornVideosProvider extends Provider {
   }
 
   async fetchHtml(url) {
-    const cached = htmlCache.get(url);
+  const cached = htmlCache.get(url);
 
-    if (cached && Date.now() - cached.time < HTML_TTL) {
-      return cached.data;
-    }
+  if (cached && Date.now() - cached.time < HTML_TTL) {
+    return cached.data;
+  }
 
-    if (inFlight.has(url)) {
-      return inFlight.get(url);
-    }
+  if (inFlight.has(url)) {
+    return inFlight.get(url);
+  }
 
-    const promise = (async () => {
-      try {
-        logger.info({ url }, 'Fetching FreePornVideos page');
+  const promise = (async () => {
+    try {
+      logger.info({ url }, 'Fetching FreePornVideos page');
 
-        const html = await super.fetchHtml(url, {
+      let html;
+
+      // Use FlareSolverr if configured
+      if (process.env.FLARESOLVERR_URL) {
+        logger.info(
+          { flareSolverr: process.env.FLARESOLVERR_URL },
+          'Using FlareSolverr'
+        );
+
+        const response = await this.client.post(
+          `${process.env.FLARESOLVERR_URL}/v1`,
+          {
+            cmd: 'request.get',
+            url,
+            maxTimeout: 60000
+          },
+          {
+            headers: {
+              'Content-Type': 'application/json'
+            },
+            timeout: 70000
+          }
+        );
+
+        if (
+          !response.data ||
+          !response.data.solution ||
+          !response.data.solution.response
+        ) {
+          throw new Error('Invalid FlareSolverr response');
+        }
+
+        html = response.data.solution.response;
+      } else {
+        // Fallback normal request
+        html = await super.fetchHtml(url, {
           headers: {
             'User-Agent':
               'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
@@ -97,31 +132,51 @@ class FreePornVideosProvider extends Provider {
             Pragma: 'no-cache'
           }
         });
-
-        if (!html || html.length < 5000) {
-          throw new Error('Invalid or blocked HTML');
-        }
-
-        htmlCache.set(url, {
-          data: html,
-          time: Date.now()
-        });
-
-        if (htmlCache.size > 300) {
-          const firstKey = htmlCache.keys().next().value;
-          htmlCache.delete(firstKey);
-        }
-
-        return html;
-      } finally {
-        inFlight.delete(url);
       }
-    })();
 
-    inFlight.set(url, promise);
+      if (!html || html.length < 5000) {
+        throw new Error('Invalid or blocked HTML');
+      }
 
-    return promise;
-  }
+      // Detect Cloudflare block page
+      if (
+        html.includes('Just a moment') ||
+        html.includes('cf-challenge') ||
+        html.includes('Enable JavaScript and cookies')
+      ) {
+        throw new Error('Cloudflare challenge detected');
+      }
+
+      htmlCache.set(url, {
+        data: html,
+        time: Date.now()
+      });
+
+      if (htmlCache.size > 300) {
+        const firstKey = htmlCache.keys().next().value;
+        htmlCache.delete(firstKey);
+      }
+
+      return html;
+    } catch (error) {
+      logger.error(
+        {
+          url,
+          error: error.message
+        },
+        'FreePornVideos fetch failed'
+      );
+
+      throw error;
+    } finally {
+      inFlight.delete(url);
+    }
+  })();
+
+  inFlight.set(url, promise);
+
+  return promise;
+}
 
   getInitialUrl() {
     return `${this.baseUrl}/latest-updates/`;
