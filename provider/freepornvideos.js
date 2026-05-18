@@ -225,6 +225,12 @@ class FreePornVideosProvider extends Provider {
 
   getCatalogMetas(html) {
     const $ = load(html);
+    logger.info(
+  {
+    htmlPreview: html.slice(0, 3000)
+  },
+  'HTML Preview'
+);
 
     const metas = [];
     const seen = new Set();
