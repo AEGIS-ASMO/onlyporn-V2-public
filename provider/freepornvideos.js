@@ -224,79 +224,82 @@ class FreePornVideosProvider extends Provider {
   }
 
   getCatalogMetas(html) {
-    const $ = load(html);
-    logger.info(
-  {
-    htmlPreview: html.slice(0, 3000)
-  },
-  'HTML Preview'
-);
+  const $ = load(html);
 
-    const metas = [];
-    const seen = new Set();
+  logger.info(
+    {
+      videoLinks: $('a[href*="/videos/"]').length
+    },
+    'Video link count'
+  );
 
-    $('article').each((_, article) => {
-      const link = $(article)
-        .find('a[href*="/videos/"]')
-        .first();
+  const metas = [];
+  const seen = new Set();
 
-      const href = link.attr('href');
+  $('a[href*="/videos/"]').each((_, el) => {
+    const link = $(el);
+    const href = link.attr('href');
 
-      if (!href || !href.includes('/videos/')) {
-        return;
-      }
+    if (!href) {
+      return;
+    }
 
-      const id = this.normalizeUrl(href)
-        .split('?')[0]
-        .replace(/\/$/, '');
+    const id = this.normalizeUrl(href)
+      .split('?')[0]
+      .replace(/\/$/, '');
 
-      if (seen.has(id)) {
-        return;
-      }
+    if (seen.has(id)) {
+      return;
+    }
 
-      seen.add(id);
+    seen.add(id);
 
-      let title =
-        link.attr('title') ||
-        $(article).find('img').attr('alt') ||
-        $(article).find('.title').text() ||
-        $(article).find('h2').text() ||
-        $(article).find('h3').text() ||
-        'Video';
+    const container =
+      link.closest('.item') ||
+      link.closest('.thumb') ||
+      link.parent();
 
-      title = cleanTitle(title);
+    let title =
+      link.attr('title') ||
+      link.find('img').attr('alt') ||
+      container.find('.title').text() ||
+      container.find('h2').text() ||
+      container.find('h3').text() ||
+      'Video';
 
-      let poster =
-        $(article).find('img').attr('data-webp') ||
-        $(article).find('img').attr('data-src') ||
-        $(article).find('img').attr('src') ||
-        $(article).find('img').attr('data-original');
+    title = cleanTitle(title);
 
-      poster =
-        this.normalizeUrl(poster) || DEFAULT_POSTER;
+    let poster =
+      link.find('img').attr('data-webp') ||
+      link.find('img').attr('data-src') ||
+      link.find('img').attr('src') ||
+      link.find('img').attr('data-original');
 
-      metas.push(
-        new meta.MetaPreview(
-          id,
-          Provider.TYPE,
-          title,
-          poster,
-          {
-            posterShape: 'landscape'
-          }
-        )
-      );
-    });
+    poster =
+      this.normalizeUrl(poster) || DEFAULT_POSTER;
 
-    logger.debug(
-      {
-        count: metas.length
-      },
-      'FreePornVideos catalog parsed'
+    metas.push(
+      new meta.MetaPreview(
+        id,
+        Provider.TYPE,
+        title,
+        poster,
+        {
+          posterShape: 'landscape'
+        }
+      )
     );
+  });
 
-    return metas;
-  }
+  logger.debug(
+    {
+      count: metas.length
+    },
+    'FreePornVideos catalog parsed'
+  );
+
+  return metas;
+}
 
   async getMetadata(args) {
     const cached = metaCache.get(args.id);
