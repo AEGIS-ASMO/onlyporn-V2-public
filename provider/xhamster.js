@@ -1,62 +1,81 @@
+const axios = require('axios');
 const { load } = require('cheerio');
+
 const logger = require('../logger');
 const { meta } = require('../model');
 const Provider = require('./provider');
 
+const SCRAPER_API_KEY =
+  process.env.SCRAPER_API_KEY;
+
+if (!SCRAPER_API_KEY) {
+  throw new Error(
+    'Missing SCRAPER_API_KEY environment variable'
+  );
+}
+
 const metaCache = new Map();
-const META_TTL = 1000 * 60 * 10;
-
 const htmlCache = new Map();
-const inFlight = new Map();
-const HTML_TTL = 1000 * 60 * 5;
-
 const catalogCache = new Map();
+const inFlight = new Map();
+
+const META_TTL = 1000 * 60 * 10;
+const HTML_TTL = 1000 * 60 * 5;
 const CATALOG_TTL = 1000 * 60 * 3;
 
 const delay = (ms) =>
-  new Promise((resolve) => setTimeout(resolve, ms));
+  new Promise(resolve => setTimeout(resolve, ms));
 
-async function fetchWithRetry(instance, url, retries = 3) {
+function cleanupCache(cache, ttl) {
 
-  let lastErr;
+  const now = Date.now();
+
+  for (const [key, value] of cache.entries()) {
+
+    if (now - value.time > ttl) {
+      cache.delete(key);
+    }
+  }
+}
+
+setInterval(() => {
+
+  cleanupCache(metaCache, META_TTL);
+  cleanupCache(htmlCache, HTML_TTL);
+  cleanupCache(catalogCache, CATALOG_TTL);
+
+}, 1000 * 60 * 10);
+
+async function fetchWithRetry(fn, url, retries = 4) {
+
+  let lastError;
 
   for (let i = 0; i < retries; i++) {
 
     try {
 
-      return await instance(url);
+      return await fn(url);
 
     } catch (err) {
 
-      lastErr = err;
+      lastError = err;
 
       logger.warn({
         url,
         retry: i + 1,
+        retries,
         status: err?.response?.status,
         message: err?.message
       }, 'Fetch failed');
 
-      const isRetryable =
-        err?.response?.status === 429 ||
-        err?.response?.status === 403 ||
-        err?.message?.includes('Cloudflare') ||
-        err?.message?.includes('timeout') ||
-        err?.message?.includes('socket');
+      const backoff =
+        Math.min(15000, 2000 * (i + 1));
 
-      if (!isRetryable) {
-        throw err;
-      }
-
-      await delay(
-        2500 +
-        Math.random() * 4000 +
-        (i * 2000)
-      );
+      await delay(backoff);
     }
   }
 
-  throw lastErr || new Error('Max retries reached');
+  throw lastError;
 }
 
 const pathMappings = {
@@ -73,14 +92,7 @@ const pathMappings = {
 class XhamsterProvider extends Provider {
 
   constructor() {
-
-    super(
-      'https://xhamster.com',
-      'xhamster',
-      40
-    );
-
-    this.lastRequestTime = 0;
+    super('https://xhamster.com', 'xhamster', 40);
   }
 
   static create() {
@@ -107,11 +119,95 @@ class XhamsterProvider extends Provider {
     return '';
   }
 
+  isCloudflareBlocked(html = '') {
+
+    if (!html) return true;
+
+    const checks = [
+      'Just a moment',
+      'cf-mitigated',
+      'Enable JavaScript and cookies',
+      'challenge-platform',
+      'Attention Required',
+      '/cdn-cgi/challenge-platform/',
+      'Access denied',
+      'captcha'
+    ];
+
+    return checks.some(x =>
+      html.includes(x)
+    );
+  }
+
+  async fetchViaScraperAPI(url) {
+
+    logger.info({
+      url
+    }, 'Fetching via ScraperAPI');
+
+    const response = await axios.get(
+      'https://api.scraperapi.com/',
+      {
+        params: {
+          api_key: SCRAPER_API_KEY,
+          url,
+          render: 'true',
+          premium: 'true',
+          country_code: 'us',
+          keep_headers: 'true',
+          device_type: 'desktop'
+        },
+
+        timeout: 120000,
+
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
+
+          'Accept-Language':
+            'en-US,en;q=0.9'
+        },
+
+        maxRedirects: 10,
+
+        validateStatus: (s) => s < 500
+      }
+    );
+
+    const html = response.data || '';
+
+    logger.info({
+      url,
+      status: response.status,
+      htmlLength: html.length,
+      hasInitials: html.includes('window.initials'),
+      blocked: this.isCloudflareBlocked(html)
+    }, 'ScraperAPI response');
+
+    if (this.isCloudflareBlocked(html)) {
+
+      throw new Error(
+        'Cloudflare challenge still detected'
+      );
+    }
+
+    if (html.length < 5000) {
+
+      throw new Error(
+        'HTML too small — likely blocked'
+      );
+    }
+
+    return html;
+  }
+
   async fetchHtml(url) {
 
     if (inFlight.has(url)) {
 
-      logger.debug({ url }, 'Using in-flight request');
+      logger.debug({
+        url
+      }, 'Using in-flight request');
 
       return inFlight.get(url);
     }
@@ -133,171 +229,10 @@ class XhamsterProvider extends Provider {
         return cached.data;
       }
 
-      const now = Date.now();
-
-      const diff =
-        now - this.lastRequestTime;
-
-      if (diff < 2500) {
-
-        await delay(
-          2500 - diff +
-          Math.random() * 1500
-        );
-      }
-
-      this.lastRequestTime = Date.now();
-
-      logger.info({ url }, 'Fetching HTML');
-
-      const headers = {
-
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
-
-        'Accept':
-          'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
-
-        'Accept-Language':
-          'en-US,en;q=0.9',
-
-        'Accept-Encoding':
-          'gzip, deflate, br',
-
-        'Cache-Control':
-          'max-age=0',
-
-        'Pragma':
-          'no-cache',
-
-        'Upgrade-Insecure-Requests':
-          '1',
-
-        'sec-ch-ua':
-          '"Chromium";v="137", "Google Chrome";v="137", "Not/A)Brand";v="24"',
-
-        'sec-ch-ua-mobile':
-          '?0',
-
-        'sec-ch-ua-platform':
-          '"Windows"',
-
-        'Sec-Fetch-Dest':
-          'document',
-
-        'Sec-Fetch-Mode':
-          'navigate',
-
-        'Sec-Fetch-Site':
-          'none',
-
-        'Sec-Fetch-User':
-          '?1',
-
-        'Referer':
-          'https://xhamster.com/',
-
-        'Origin':
-          'https://xhamster.com',
-
-        'DNT':
-          '1',
-
-        'Priority':
-          'u=0, i',
-
-        'Cookie':
-          [
-            'x_content_preference_index=straight',
-            'parental-control=yes',
-            'xh_viewedTutorials=true'
-          ].join('; ')
-      };
-
-      // warm session
-      try {
-
-        await super.fetchHtml(
-          this.baseUrl,
-          { headers }
-        );
-
-        await delay(
-          1000 +
-          Math.random() * 1500
-        );
-
-      } catch (e) {
-
-        logger.debug({
-          error: e.message
-        }, 'Warm request failed');
-      }
-
       const html = await fetchWithRetry(
-        async (u) => {
-
-          const result =
-            await super.fetchHtml(
-              u,
-              { headers }
-            );
-
-          const blocked =
-            !result ||
-            result.length < 1000 ||
-            result.includes('Just a moment') ||
-            result.includes('cf-mitigated') ||
-            result.includes('_cf_chl_opt') ||
-            result.includes('challenge-platform') ||
-            result.includes('Enable JavaScript and cookies') ||
-            result.includes('cf-browser-verification') ||
-            result.includes('/cdn-cgi/challenge-platform/');
-
-          if (blocked) {
-
-            logger.warn({
-              url: u,
-              htmlLength:
-                result?.length || 0
-            }, 'Cloudflare challenge detected');
-
-            throw new Error(
-              'Cloudflare blocked request'
-            );
-          }
-
-          return result;
-        },
-        url,
-        3
+        (u) => this.fetchViaScraperAPI(u),
+        url
       );
-
-      logger.info({
-        url,
-        htmlLength:
-          html?.length || 0,
-        hasInitials:
-          html.includes(
-            'window.initials'
-          ),
-        hasVideoThumbs:
-          html.includes(
-            'videoThumbProps'
-          ),
-        hasCloudflare:
-          html.includes(
-            'Just a moment'
-          ),
-        hasCaptcha:
-          html.includes(
-            'captcha'
-          ),
-        hasForbidden:
-          html.includes(
-            'Access denied'
-          )
-      }, 'HTML fetched');
 
       htmlCache.set(url, {
         data: html,
@@ -322,35 +257,27 @@ class XhamsterProvider extends Provider {
 
   getInitialUrl(catalogId) {
 
-    const mode =
-      this.getMode(catalogId);
+    const mode = this.getMode(catalogId);
 
     return mode
       ? `${this.baseUrl}/${mode}`
       : this.baseUrl;
   }
 
-  handleSearch({
-    extra: { search: keyword }
-  }) {
+  handleSearch({ extra: { search: keyword } }) {
 
     return `${this.baseUrl}/search/${encodeURIComponent(keyword)}/`;
   }
 
-  handleGenre({
-    id,
-    extra: { genre }
-  }) {
+  handleGenre({ id, extra: { genre } }) {
 
-    const mode =
-      this.getMode(id);
+    const mode = this.getMode(id);
 
     if (!genre) {
       return this.getInitialUrl(id);
     }
 
-    const slug =
-      this.toSlug(genre);
+    const slug = this.toSlug(genre);
 
     if (slug === '4k') {
 
@@ -360,32 +287,22 @@ class XhamsterProvider extends Provider {
     }
 
     if (pathMappings[genre]) {
-      return this.baseUrl +
-        pathMappings[genre];
+      return this.baseUrl + pathMappings[genre];
     }
 
     if (!mode) {
-
       return `${this.baseUrl}/categories/${slug}`;
     }
 
     return `${this.baseUrl}/categories/${slug}/${mode}`;
   }
 
-  handlePagination(
-    url,
-    { extra: { skip } }
-  ) {
+  handlePagination(url, { extra: { skip } }) {
 
-    const page =
-      this.page(skip);
+    const page = this.page(skip);
 
     if (!page || page === '1') {
-
-      return url.replace(
-        /\/1\/?$/,
-        '/'
-      );
+      return url.replace(/\/1\/?$/, '/');
     }
 
     const base = url
@@ -395,10 +312,7 @@ class XhamsterProvider extends Provider {
     return `${base}/${page}/`;
   }
 
-  async fetchCatalog(
-    baseUrl,
-    genreName
-  ) {
+  async fetchCatalog(baseUrl, genreName) {
 
     logger.info({
       baseUrl,
@@ -408,131 +322,84 @@ class XhamsterProvider extends Provider {
     const cacheKey =
       `${baseUrl}-${genreName}`;
 
-    const cached =
-      catalogCache.get(cacheKey);
+    const cached = catalogCache.get(cacheKey);
 
     if (
       cached &&
-      Date.now() - cached.time <
-        CATALOG_TTL
+      Date.now() - cached.time < CATALOG_TTL
     ) {
-
-      logger.debug({
-        cacheKey
-      }, 'Using cached catalog');
 
       return cached.data;
     }
 
-    const globalSeen =
-      new Set();
+    const globalSeen = new Set();
 
     let allVideos = [];
 
-    const base =
-      baseUrl.replace(/\/$/, '');
+    const base = baseUrl.replace(/\/$/, '');
 
-    try {
+    const pages = [
+      base,
+      `${base}/2/`
+    ];
 
-      logger.info({
-        url: base
-      }, 'Fetching catalog page 1');
+    for (const pageUrl of pages) {
 
-      const html =
-        await this.fetchHtml(base);
+      try {
 
-      const vids =
-        this.getCatalogMetas(
+        const html = await this.fetchHtml(pageUrl);
+
+        const vids = this.getCatalogMetas(
           html,
           globalSeen
         );
 
-      logger.info({
-        count: vids.length
-      }, 'Page 1 parsed');
-
-      allVideos.push(...vids);
-
-    } catch (e) {
-
-      logger.error({
-        error: e.message
-      }, 'Page 1 failed');
-    }
-
-    if (
-      allVideos.length <
-      this.limit
-    ) {
-
-      try {
-
-        await delay(
-          1500 +
-          Math.random() * 2000
-        );
-
-        const page2 =
-          `${base}/2/`;
-
-        logger.info({
-          url: page2
-        }, 'Fetching catalog page 2');
-
-        const html =
-          await this.fetchHtml(page2);
-
-        const vids =
-          this.getCatalogMetas(
-            html,
-            globalSeen
-          );
-
-        logger.info({
-          count: vids.length
-        }, 'Page 2 parsed');
-
         allVideos.push(...vids);
+
+        logger.info({
+          pageUrl,
+          parsed: vids.length,
+          total: allVideos.length
+        }, 'Catalog page parsed');
+
+        if (allVideos.length >= this.limit) {
+          break;
+        }
 
       } catch (e) {
 
         logger.error({
+          pageUrl,
           error: e.message
-        }, 'Page 2 failed');
+        }, 'Catalog page failed');
       }
     }
 
-    // API backfill
     if (
       allVideos.length < 20 &&
       genreName
     ) {
 
-      const slug =
-        this.toSlug(genreName);
-
       try {
+
+        const slug = this.toSlug(genreName);
 
         const apiUrl =
           `https://xhamster.com/api/v4/videos?category=${slug}&size=60`;
 
         logger.info({
           apiUrl
-        }, 'Using API backfill');
+        }, 'Using API fallback');
 
-        const res = await fetch(apiUrl, {
+        const res = await axios.get(apiUrl, {
+          timeout: 30000,
           headers: {
             'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
-            'Referer':
-              'https://xhamster.com/',
-            'Origin':
-              'https://xhamster.com'
+              'Mozilla/5.0'
           }
         });
 
-        const json =
-          await res.json();
+        const json = res.data;
 
         for (const v of json?.videos || []) {
 
@@ -540,271 +407,140 @@ class XhamsterProvider extends Provider {
             v.url || v.pageURL;
 
           if (!url) continue;
-
-          if (
-            !url.includes('/videos/')
-          ) continue;
-
-          if (
-            globalSeen.has(url)
-          ) continue;
+          if (!url.includes('/videos/')) continue;
+          if (globalSeen.has(url)) continue;
 
           const titleLower =
-            (v.title || '')
-              .toLowerCase();
+            (v.title || '').toLowerCase();
 
-          if (
-            /\bvr\b/.test(
-              titleLower
-            )
-          ) continue;
-
-          if (
-            titleLower.includes(
-              'virtual reality'
-            )
-          ) continue;
+          if (/\bvr\b/.test(titleLower)) continue;
+          if (titleLower.includes('virtual reality')) continue;
 
           allVideos.push(
             new meta.MetaPreview(
               url,
               'movie',
               v.title,
-              v.thumbURL ||
-                v.thumb,
+              v.thumbURL || v.thumb,
               {
-                posterShape:
-                  'landscape'
+                posterShape: 'landscape'
               }
             )
           );
 
           globalSeen.add(url);
 
-          if (
-            allVideos.length >=
-            this.limit
-          ) {
+          if (allVideos.length >= this.limit) {
             break;
           }
         }
-
-        logger.info({
-          count:
-            allVideos.length
-        }, 'API backfill complete');
 
       } catch (e) {
 
         logger.error({
           error: e.message
-        }, 'API backfill failed');
+        }, 'API fallback failed');
       }
     }
 
     const finalData =
-      allVideos.slice(
-        0,
-        this.limit
-      );
+      allVideos.slice(0, this.limit);
+
+    catalogCache.set(cacheKey, {
+      data: finalData,
+      time: Date.now()
+    });
 
     logger.info({
-      finalCount:
-        finalData.length
+      finalCount: finalData.length
     }, 'Catalog complete');
-
-    catalogCache.set(
-      cacheKey,
-      {
-        data: finalData,
-        time: Date.now()
-      }
-    );
 
     return finalData;
   }
 
-  getCatalogMetas(
-    html,
-    seen = new Set()
-  ) {
+  getCatalogMetas(html, seen = new Set()) {
 
-    const blocked =
-      !html ||
-      html.length < 1000 ||
-      html.includes(
-        'Just a moment'
-      ) ||
-      html.includes(
-        'cf-mitigated'
-      ) ||
-      html.includes(
-        '_cf_chl_opt'
-      ) ||
-      html.includes(
-        'Enable JavaScript and cookies'
-      );
-
-    if (blocked) {
+    if (!html || html.length < 1000) {
 
       logger.warn({
-        htmlLength:
-          html?.length || 0
-      }, 'Blocked HTML received');
+        htmlLength: html?.length || 0
+      }, 'Invalid HTML');
 
       return [];
     }
-
-    logger.info({
-      htmlLength: html.length,
-      hasInitials:
-        html.includes(
-          'window.initials'
-        ),
-      hasVideoThumbProps:
-        html.includes(
-          'videoThumbProps'
-        )
-    }, 'Parsing catalog HTML');
 
     const metadataList = [];
 
     try {
 
       const start =
-        html.indexOf(
-          'window.initials='
-        );
+        html.indexOf('window.initials=');
 
-      if (start === -1) {
+      if (start !== -1) {
 
-        logger.warn(
-          'window.initials not found'
-        );
+        const end =
+          html.indexOf('</script>', start);
 
-        return [];
-      }
+        if (end !== -1) {
 
-      const end =
-        html.indexOf(
-          '</script>',
-          start
-        );
+          const raw = html
+            .slice(start, end)
+            .replace('window.initials=', '')
+            .trim();
 
-      if (end === -1) {
+          const json = JSON.parse(raw);
 
-        logger.warn(
-          'initials script end not found'
-        );
+          const videos =
+            json?.layoutPage
+              ?.videoListProps
+              ?.videoThumbProps || [];
 
-        return [];
-      }
+          for (const v of videos) {
 
-      const raw = html
-        .slice(start, end)
-        .replace(
-          'window.initials=',
-          ''
-        )
-        .trim();
+            if (!v.pageURL) continue;
+            if (seen.has(v.pageURL)) continue;
 
-      logger.info({
-        rawLength:
-          raw.length
-      }, 'Extracted raw initials');
+            const title =
+              (v.title || '').toLowerCase();
 
-      const json =
-        JSON.parse(raw);
+            if (v.isVR === true) continue;
+            if (/\bvr\b/.test(title)) continue;
+            if (title.includes('virtual reality')) continue;
 
-      const videos =
-        json?.layoutPage
-          ?.videoListProps
-          ?.videoThumbProps || [];
+            let poster =
+              v.thumbURL || v.imageURL;
 
-      logger.info({
-        videosFound:
-          videos.length
-      }, 'Direct video extraction');
-
-      for (const v of videos) {
-
-        if (!v.pageURL) {
-          continue;
-        }
-
-        if (
-          seen.has(v.pageURL)
-        ) {
-          continue;
-        }
-
-        const title =
-          (
-            v.title || ''
-          ).toLowerCase();
-
-        if (
-          v.isVR === true
-        ) continue;
-
-        if (
-          /\bvr\b/.test(title)
-        ) continue;
-
-        if (
-          title.includes(
-            'virtual reality'
-          )
-        ) continue;
-
-        let poster =
-          v.thumbURL ||
-          v.imageURL;
-
-        if (
-          poster &&
-          !poster.startsWith(
-            'http'
-          )
-        ) {
-
-          poster =
-            this.baseUrl +
-            poster;
-        }
-
-        metadataList.push(
-          new meta.MetaPreview(
-            v.pageURL,
-            'movie',
-            v.title,
-            poster,
-            {
-              posterShape:
-                'landscape'
+            if (
+              poster &&
+              !poster.startsWith('http')
+            ) {
+              poster = this.baseUrl + poster;
             }
-          )
-        );
 
-        seen.add(v.pageURL);
+            metadataList.push(
+              new meta.MetaPreview(
+                v.pageURL,
+                'movie',
+                v.title,
+                poster,
+                {
+                  posterShape: 'landscape'
+                }
+              )
+            );
 
-        if (
-          metadataList.length >=
-          this.limit
-        ) {
-          break;
+            seen.add(v.pageURL);
+
+            if (
+              metadataList.length >= this.limit
+            ) {
+              break;
+            }
+          }
         }
       }
 
-      logger.info({
-        count:
-          metadataList.length
-      }, 'Catalog parse complete');
-
-      if (
-        metadataList.length
-      ) {
-
+      if (metadataList.length) {
         return metadataList;
       }
 
@@ -812,114 +548,71 @@ class XhamsterProvider extends Provider {
 
       logger.error({
         error: e.message
-      }, 'JSON parse failed');
+      }, 'JSON parser failed');
     }
-
-    logger.warn(
-      'Falling back to Cheerio parser'
-    );
 
     const $ = load(html);
 
-    $('.thumb-list__item, .video-thumb')
-      .each((_, el) => {
+    $('.thumb-list__item, .video-thumb').each((_, el) => {
 
-        const $a =
-          $(el)
-            .find('a')
-            .first();
+      const $a =
+        $(el).find('a').first();
 
-        let url =
-          $a.attr('href');
+      let url = $a.attr('href');
 
-        if (!url) return;
+      if (!url) return;
+      if (!url.includes('/videos/')) return;
 
-        if (
-          !url.includes(
-            '/videos/'
-          )
-        ) return;
+      if (!url.startsWith('http')) {
+        url = this.baseUrl + url;
+      }
 
-        if (
-          !url.startsWith(
-            'http'
-          )
-        ) {
+      if (seen.has(url)) return;
 
-          url =
-            this.baseUrl +
-            url;
-        }
+      seen.add(url);
 
-        if (
-          seen.has(url)
-        ) return;
+      const $img =
+        $a.find('img').first();
 
-        seen.add(url);
+      let poster =
+        $img.attr('data-src') ||
+        $img.attr('src');
 
-        const $img =
-          $a.find('img')
-            .first();
+      if (
+        poster &&
+        !poster.startsWith('http')
+      ) {
+        poster = this.baseUrl + poster;
+      }
 
-        let poster =
-          $img.attr(
-            'data-src'
-          ) ||
-          $img.attr('src');
+      const titleRaw =
+        $img.attr('alt') ||
+        $a.attr('title') ||
+        '';
 
-        if (
-          poster &&
-          !poster.startsWith(
-            'http'
-          )
-        ) {
+      const titleLower =
+        titleRaw.toLowerCase();
 
-          poster =
-            this.baseUrl +
-            poster;
-        }
+      if (!titleRaw) return;
 
-        const titleRaw =
-          $img.attr('alt') ||
-          $a.attr('title') ||
-          '';
+      if (/\bvr\b/.test(titleLower)) return;
+      if (titleLower.includes('virtual reality')) return;
 
-        const titleLower =
-          titleRaw.toLowerCase();
-
-        if (!titleRaw) {
-          return;
-        }
-
-        if (
-          /\bvr\b/.test(
-            titleLower
-          )
-        ) return;
-
-        if (
-          titleLower.includes(
-            'virtual reality'
-          )
-        ) return;
-
-        metadataList.push(
-          new meta.MetaPreview(
-            url,
-            'movie',
-            titleRaw,
-            poster,
-            {
-              posterShape:
-                'landscape'
-            }
-          )
-        );
-      });
+      metadataList.push(
+        new meta.MetaPreview(
+          url,
+          'movie',
+          titleRaw,
+          poster,
+          {
+            posterShape: 'landscape'
+          }
+        )
+      );
+    });
 
     logger.info({
-      count:
-        metadataList.length
+      count: metadataList.length
     }, 'Fallback parser complete');
 
     return metadataList;
@@ -929,42 +622,26 @@ class XhamsterProvider extends Provider {
 
     let { id } = args;
 
-    if (
-      !id.startsWith('http')
-    ) {
-
-      id =
-        this.baseUrl + id;
+    if (!id.startsWith('http')) {
+      id = this.baseUrl + id;
     }
 
-    logger.info({
-      id
-    }, 'Fetching metadata');
-
-    const cached =
-      metaCache.get(id);
+    const cached = metaCache.get(id);
 
     if (
       cached &&
-      Date.now() - cached.time <
-        META_TTL
+      Date.now() - cached.time < META_TTL
     ) {
-
-      logger.debug({
-        id
-      }, 'Using cached metadata');
 
       return cached.data;
     }
 
-    const html =
-      await this.fetchHtml(id);
+    const html = await this.fetchHtml(id);
 
-    const data =
-      this.parseVideoPage({
-        id,
-        html
-      });
+    const data = this.parseVideoPage({
+      id,
+      html
+    });
 
     metaCache.set(id, {
       data,
@@ -974,35 +651,12 @@ class XhamsterProvider extends Provider {
     return data;
   }
 
-  parseVideoPage({
-    id,
-    html
-  }) {
+  parseVideoPage({ id, html }) {
 
     try {
 
-      const blocked =
-        !html ||
-        html.includes(
-          'Just a moment'
-        ) ||
-        html.includes(
-          '_cf_chl_opt'
-        );
-
-      if (blocked) {
-
-        logger.warn({
-          id
-        }, 'Blocked video page');
-
-        return {};
-      }
-
       const start =
-        html.indexOf(
-          'window.initials='
-        );
+        html.indexOf('window.initials=');
 
       if (start === -1) {
 
@@ -1014,88 +668,47 @@ class XhamsterProvider extends Provider {
       }
 
       const end =
-        html.indexOf(
-          '</script>',
-          start
-        );
-
-      if (end === -1) {
-
-        logger.warn({
-          id
-        }, 'script end missing');
-
-        return {};
-      }
+        html.indexOf('</script>', start);
 
       const raw = html
         .slice(start, end)
-        .replace(
-          'window.initials=',
-          ''
-        )
+        .replace('window.initials=', '')
         .trim();
 
-      const json =
-        JSON.parse(raw);
+      const json = JSON.parse(raw);
 
       const title =
-        json?.videoEntity
-          ?.title ||
-        json?.videoModel
-          ?.title;
+        json?.videoEntity?.title ||
+        json?.videoModel?.title;
 
       const description =
-        json?.videoModel
-          ?.description ||
+        json?.videoModel?.description ||
         title;
 
       const poster =
-        json?.videoModel
-          ?.thumbURL;
+        json?.videoModel?.thumbURL;
 
       let streamUrl =
-        json?.xplayerSettings
-          ?.sources
-          ?.hls
-          ?.h264
-          ?.url ||
-        json?.xplayerSettings
-          ?.sources
-          ?.mp4
-          ?.high
-          ?.url;
+        json?.xplayerSettings?.sources?.hls?.h264?.url ||
+        json?.xplayerSettings?.sources?.mp4?.high?.url;
 
       if (
         streamUrl &&
-        !streamUrl.startsWith(
-          'http'
-        )
+        !streamUrl.startsWith('http')
       ) {
-
         streamUrl = null;
       }
-
-      logger.info({
-        id,
-        title,
-        hasStream:
-          !!streamUrl
-      }, 'Metadata parsed');
 
       return new meta.MetaResponse(
         id,
         Provider.TYPE,
         title,
         {
-          videoPageUrl:
-            streamUrl,
+          videoPageUrl: streamUrl,
           description,
           poster,
-          background:
-            poster,
-          posterShape:
-            'landscape',
+          background: poster,
+          posterShape: 'landscape',
           genres: []
         }
       );
@@ -1111,43 +724,18 @@ class XhamsterProvider extends Provider {
     }
   }
 
-  transformStream(
-    url,
-    stream
-  ) {
+  transformStream(url, stream) {
 
     return {
       ...stream,
       url,
       headers: {
-
-        Referer:
-          'https://xhamster.com/',
-
-        Origin:
-          'https://xhamster.com',
-
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
-
-        'Accept':
-          '*/*',
-
-        'Accept-Language':
-          'en-US,en;q=0.9',
-
-        'Sec-Fetch-Dest':
-          'video',
-
-        'Sec-Fetch-Mode':
-          'no-cors',
-
-        'Sec-Fetch-Site':
-          'cross-site',
+        Referer: 'https://xhamster.com/',
+        Origin: 'https://xhamster.com',
+        'User-Agent': 'Mozilla/5.0',
       },
     };
   }
 }
 
-module.exports =
-  XhamsterProvider.create;
+module.exports = XhamsterProvider.create;
