@@ -478,14 +478,18 @@ class FreePornVideosProvider extends Provider {
       }
     );
 
-    logger.debug(
-      {
-        id,
-        streams: streams.length,
-        poster
-      },
-      'FreePornVideos parse complete'
-    );
+    logger.info(
+  {
+    id,
+    title: cleanTitle(title),
+    poster,
+    genres: genres.length,
+    studios: studios.length,
+    streams: streamMap.size,
+    descriptionLength: description.length
+  },
+  'Parsed metadata'
+);
 
     return {
       metaResponse,
