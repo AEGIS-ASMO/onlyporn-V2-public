@@ -196,7 +196,7 @@ class Provider {
           'fetchHtml failed'
         );
 
-        return '';
+        throw error;
       });
 
     pending.set(url, request);
