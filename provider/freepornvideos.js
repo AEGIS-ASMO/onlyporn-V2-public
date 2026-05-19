@@ -57,10 +57,7 @@ const cleanTitle = (title = '') =>
     .replace(/\s+/g, ' ')
     .trim();
 
-const extractCookies = (cookies = []) =>
-  cookies
-    .map((c) => `${c.name}=${c.value}`)
-    .join('; ');
+
 
 class FreePornVideosProvider extends Provider {
   constructor() {
@@ -152,21 +149,19 @@ class FreePornVideosProvider extends Provider {
   }
 
   isBlocked(html) {
-    return (
-      !html ||
-      html.length < 5000 ||
-      /Just a moment/i.test(html) ||
-      /cf-challenge/i.test(html) ||
-      /challenge-platform/i.test(html) ||
-      /turnstile/i.test(html) ||
-      /Enable JavaScript and cookies/i.test(
-        html
-      ) ||
-      /Checking your browser/i.test(
-        html
-      )
-    );
+  if (!html) {
+    return true;
   }
+
+  return (
+    /Just a moment/i.test(html) ||
+    /cf-challenge/i.test(html) ||
+    /challenge-platform/i.test(html) ||
+    /turnstile/i.test(html) ||
+    /Enable JavaScript and cookies/i.test(html) ||
+    /Checking your browser/i.test(html)
+  );
+}
 
   async warmup() {
     try {
@@ -331,10 +326,7 @@ for (const cookie of cookies) {
         let html;
 
         const hasSession =
-          sessionStore.cookies &&
-          Date.now() -
-            sessionStore.created <
-            SESSION_TTL;
+  !!sessionStore.created;
 
         //
         // TRY SAVED SESSION
@@ -358,10 +350,8 @@ for (const cookie of cookies) {
 
               html = null;
 
-              sessionStore.cookies =
-                '';
-
-              sessionStore.created = 0;
+              await jar.removeAllCookies();
+sessionStore.created = 0;
             } else {
               logger.info(
                 'Direct session request succeeded'
