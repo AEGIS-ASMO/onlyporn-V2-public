@@ -661,3 +661,5 @@ class Provider {
 }
 
 module.exports = Provider;
+module.exports.client = client;
+module.exports.jar = jar;
