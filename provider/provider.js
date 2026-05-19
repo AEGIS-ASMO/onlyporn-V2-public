@@ -1,33 +1,19 @@
 const axios = require('axios');
 const { wrapper } = require('axios-cookiejar-support');
 const { CookieJar } = require('tough-cookie');
-const http = require('http');
-const https = require('https');
 
 const jar = new CookieJar();
 
 //
-// KEEP ALIVE AGENTS
+// AXIOS CLIENT
 //
-const httpAgent = new http.Agent({
-  keepAlive: true,
-  maxSockets: 50,
-  maxFreeSockets: 10,
-  timeout: 60000
-});
-
-const httpsAgent = new https.Agent({
-  keepAlive: true,
-  maxSockets: 50,
-  maxFreeSockets: 10,
-  timeout: 60000
-});
-
+// IMPORTANT:
+// Do NOT use custom httpAgent/httpsAgent
+// with axios-cookiejar-support.
+//
 const client = wrapper(
   axios.create({
     jar,
-    httpAgent,
-    httpsAgent,
     timeout: 15000,
     maxRedirects: 5,
     decompress: true
@@ -155,10 +141,6 @@ class Provider {
       .get(url, {
         timeout: 15000,
 
-        httpAgent,
-
-        httpsAgent,
-
         headers: {
           ...this.getDefaultHeaders(),
 
@@ -215,10 +197,6 @@ class Provider {
       const response =
         await client.get(url, {
           timeout: 15000,
-
-          httpAgent,
-
-          httpsAgent,
 
           headers: {
             ...this.getDefaultHeaders(),
