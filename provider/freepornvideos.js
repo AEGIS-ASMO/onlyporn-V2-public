@@ -20,12 +20,7 @@ const inFlight = new Map();
 
 let refreshingSession = null;
 
-const sessionStore = {
-  cookies: '',
-  userAgent:
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
-  created: 0
-};
+
 
 const QUALITY_REGEX =
   /(\d{3,4})[pm]?\.mp4/i;
@@ -177,14 +172,12 @@ class FreePornVideosProvider extends Provider {
       );
 
       logger.info(
-        {
-          hasCookies:
-            !!sessionStore.cookies,
-          cookieLength:
-            sessionStore.cookies.length
-        },
-        'FreePornVideos session warmed'
-      );
+  {
+    sessionCreated:
+      sessionStore.created
+  },
+  'FreePornVideos session warmed'
+);
     } catch (err) {
       logger.error(
         {
@@ -259,18 +252,15 @@ if (solution.userAgent) {
 }
 
         const cookies =
-          solution.cookies || [];
+  solution.cookies || [];
 
-        const cookieString =
-          extractCookies(cookies);
+if (!cookies.length) {
+  throw new Error(
+    'FlareSolverr returned no cookies'
+  );
+}
 
-        if (!cookieString) {
-          throw new Error(
-            'FlareSolverr returned no cookies'
-          );
-        }
-
-        await jar.removeAllCookies();
+await jar.removeAllCookies();
 
 for (const cookie of cookies) {
   await jar.setCookie(
@@ -386,8 +376,7 @@ sessionStore.created = 0;
               'Blocked even after refresh'
             );
 
-            sessionStore.cookies =
-              '';
+            await jar.removeAllCookies();
 
             sessionStore.created = 0;
 
@@ -436,7 +425,7 @@ sessionStore.created = 0;
         return html;
       } catch (error) {
 if (error.response?.status === 403) {
-  sessionStore.cookies = '';
+  await jar.removeAllCookies();
   sessionStore.created = 0;
 }
         logger.error(
