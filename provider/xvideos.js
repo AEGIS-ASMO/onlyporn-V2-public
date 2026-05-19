@@ -578,26 +578,7 @@ let background = resolvePoster(
 }    
   
         
-    let streams = [];    
-  
-    try {    
-      const json = JSON.parse(    
-        $('script[type="application/ld+json"]').first().text()    
-      );    
-  
-      if (json && json.contentUrl) {    
-        streams.push({    
-          type: 'movie',    
-          url: json.contentUrl,    
-          name: 'Onlyporn'    
-        });    
-      }    
-  
-    } catch (e) {    
-      logger.warn('ld+json parse failed');    
-    }    
-  
-    return { streams };    
+        
   }    
   
   transformStream(url, stream) {    
