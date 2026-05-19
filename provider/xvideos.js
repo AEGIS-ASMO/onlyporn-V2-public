@@ -384,11 +384,18 @@ let background = resolvePoster(
   let cached = metaCache.get(id);
   let metaData;
 
-  if (cached && (Date.now() - cached.time < META_TTL)) {
+  if (
+    cached &&
+    (Date.now() - cached.time < META_TTL)
+  ) {
     metaData = cached.data;
   } else {
     const html = await this.fetchHtml(id);
-    metaData = this.parseVideoPage({ id, html });
+
+    metaData = this.parseVideoPage({
+      id,
+      html
+    });
 
     metaCache.set(id, {
       data: metaData,
@@ -396,50 +403,178 @@ let background = resolvePoster(
     });
   }
 
-  logger.debug({ videoPageUrl: metaData.videoPageUrl }, 'XVideos stream source');
+  logger.debug(
+    { videoPageUrl: metaData.videoPageUrl },
+    'XVideos stream source'
+  );
 
-  let streamsResponse = await super.getStreams(metaData);    
-  
-    /* =========================    
-       🔥 FIX LOW QUALITY ISSUE    
-    ========================= */    
-    if (streamsResponse?.streams?.length) {    
-  
-  streamsResponse.streams = streamsResponse.streams.map(s => {    
-  
-    // ✅ SAFE RESOLUTION FALLBACK    
-    const match = s.url?.match(/(\d{3,4})p/);    
-const resolution =    
-  s.resolution ||    
-  (match ? match[1] + 'p' : null) ||    
-  'unknown';    
-  
-    // ✅ SAFE URL BUILD (DO NOT BREAK PATH)    
-    let finalUrl = s.url;    
-  
-if (!s.url.startsWith('http') && metaData.videoPageUrl) {    
-  const base = metaData.videoPageUrl.substring(    
-    0,    
-    metaData.videoPageUrl.lastIndexOf('/') + 1    
-  );    
-  finalUrl = base + s.url;    
-}    
-  
-    return {    
-      ...s,    
-      url: finalUrl,    
-      name: `XVideos ${resolution}`,    
-      quality: resolution    
-    };    
-  });    
-  
-  // ✅ SORT PROPERLY    
-  streamsResponse.streams.sort((a, b) => {    
-    const getNum = (r) => parseInt(r) || 0;    
-    return getNum(b.quality) - getNum(a.quality);    
-  });    
-  
-  return streamsResponse;    
+  if (!metaData.videoPageUrl) {
+    return { streams: [] };
+  }
+
+  let streamsResponse;
+
+  try {
+    streamsResponse =
+      await super.getStreams(metaData);
+  } catch (err) {
+    logger.error(
+      { error: err.message },
+      'Failed to parse HLS streams'
+    );
+
+    return { streams: [] };
+  }
+
+  if (
+    !streamsResponse?.streams?.length
+  ) {
+    logger.warn(
+      { id },
+      'No HLS streams extracted'
+    );
+
+    return { streams: [] };
+  }
+
+  streamsResponse.streams =
+    streamsResponse.streams.map((s) => {
+
+      /*
+      ===================================
+      RESOLUTION
+      ===================================
+      */
+
+      const match =
+        s.url?.match(/(\d{3,4})p/i);
+
+      const resolution =
+        s.resolution ||
+        (match
+          ? `${match[1]}p`
+          : 'unknown');
+
+      /*
+      ===================================
+      BUILD ABSOLUTE URL
+      ===================================
+      */
+
+      let finalUrl = s.url;
+
+      if (
+        finalUrl &&
+        !finalUrl.startsWith('http')
+      ) {
+        const base =
+          metaData.videoPageUrl.substring(
+            0,
+            metaData.videoPageUrl.lastIndexOf('/') + 1
+          );
+
+        finalUrl = base + finalUrl;
+      }
+
+      /*
+      ===================================
+      CDN DETECTION
+      ===================================
+      */
+
+      const isGcore =
+        finalUrl.includes(
+          'hls-gcore.xvideos-cdn.com'
+        );
+
+      const isCdn77 =
+        finalUrl.includes(
+          'hls-cdn77.xvideos-cdn.com'
+        );
+
+      /*
+      ===================================
+      STREAM OBJECT
+      ===================================
+      */
+
+      return {
+        ...s,
+
+        url: finalUrl,
+
+        name: `XVideos ${resolution}`,
+
+        quality: resolution,
+
+        behaviorHints: {
+          notWebReady: false,
+
+          /*
+          GCORE NEEDS PROXYING
+          OTHERWISE TS SEGMENTS BUFFER
+          FOREVER
+          */
+
+          proxyStreamUrl: isGcore,
+
+          /*
+          REQUIRED FOR GCORE TS SEGMENTS
+          */
+
+          proxyHeaders: isGcore
+            ? {
+                request: {
+                  Referer: id,
+
+                  Origin:
+                    'https://www.xvideos.com',
+
+                  'User-Agent':
+                    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36'
+                }
+              }
+            : undefined
+        }
+      };
+    });
+
+  /*
+  ===================================
+  SORT BY QUALITY
+  ===================================
+  */
+
+  streamsResponse.streams.sort(
+    (a, b) => {
+
+      const getNum = (r) =>
+        parseInt(r) || 0;
+
+      return (
+        getNum(b.quality) -
+        getNum(a.quality)
+      );
+    }
+  );
+
+  logger.info(
+    {
+      streams:
+        streamsResponse.streams.map(
+          (s) => ({
+            resolution: s.quality,
+            proxy:
+              s.behaviorHints
+                ?.proxyStreamUrl,
+            url: s.url
+          })
+        )
+    },
+    'streams'
+  );
+
+  return streamsResponse;
 }    
   
         
