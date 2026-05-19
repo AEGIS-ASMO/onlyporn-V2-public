@@ -425,6 +425,13 @@ let background = resolvePoster(
     finalUrl = base + s.url;
   }
 
+logger.debug({
+  finalUrl,
+  headers: {
+    Referer: id
+  }
+}, 'FINAL STREAM');
+
   return {
     ...s,
     url: finalUrl,
