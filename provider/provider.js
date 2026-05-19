@@ -1,18 +1,47 @@
 const axios = require('axios');
 const { wrapper } = require('axios-cookiejar-support');
 const { CookieJar } = require('tough-cookie');
+const http = require('http');
+const https = require('https');
 
 const jar = new CookieJar();
-const client = wrapper(axios.create({ jar }));
+
+//
+// KEEP ALIVE AGENTS
+//
+const httpAgent = new http.Agent({
+  keepAlive: true,
+  maxSockets: 50,
+  maxFreeSockets: 10,
+  timeout: 60000
+});
+
+const httpsAgent = new https.Agent({
+  keepAlive: true,
+  maxSockets: 50,
+  maxFreeSockets: 10,
+  timeout: 60000
+});
+
+const client = wrapper(
+  axios.create({
+    jar,
+    httpAgent,
+    httpsAgent,
+    timeout: 15000,
+    maxRedirects: 5,
+    decompress: true
+  })
+);
+
 const m3u8 = require('m3u8-parser');
 const logger = require('../logger');
 
-/* =========================
-   🔥 ADDED (SAFE GLOBALS)
-========================= */
-const cache = new Map();     // 🧠 response cache
-const pending = new Map();   // 🔁 request deduplication
-/* ========================= */
+//
+// GLOBAL CACHE
+//
+const cache = new Map();
+const pending = new Map();
 
 class Provider {
   static LIMIT = 50;
@@ -42,76 +71,181 @@ class Provider {
     return new Provider('', 'default');
   }
 
-  /* =========================
-     🚀 OPTIMIZED fetchHtml
-  ========================= */
-  async fetchHtml(url) {
-    console.info('fetching url', url);
+  //
+  // DEFAULT BROWSER HEADERS
+  //
+  getDefaultHeaders() {
+    return {
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
 
-    // ⚡ CACHE HIT (5 sec TTL)
+      Accept:
+        'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+
+      'Accept-Language':
+        'en-US,en;q=0.9',
+
+      'Accept-Encoding':
+        'gzip, deflate, br',
+
+      'Cache-Control':
+        'no-cache',
+
+      Pragma: 'no-cache',
+
+      DNT: '1',
+
+      Connection: 'keep-alive',
+
+      'Upgrade-Insecure-Requests':
+        '1',
+
+      'Sec-Fetch-Dest':
+        'document',
+
+      'Sec-Fetch-Mode':
+        'navigate',
+
+      'Sec-Fetch-Site':
+        'same-origin',
+
+      'Sec-Fetch-User':
+        '?1',
+
+      'sec-ch-ua':
+        '"Chromium";v="137", "Not/A)Brand";v="24"',
+
+      'sec-ch-ua-mobile':
+        '?0',
+
+      'sec-ch-ua-platform':
+        '"Windows"'
+    };
+  }
+
+  //
+  // PATCHED fetchHtml
+  //
+  async fetchHtml(
+    url,
+    axiosConfig = {}
+  ) {
+    logger.info({ url }, 'fetchHtml');
+
+    //
+    // CACHE
+    //
     const cached = cache.get(url);
-    if (cached && (Date.now() - cached.time < 5000)) {
+
+    if (
+      cached &&
+      Date.now() - cached.time < 5000
+    ) {
       return cached.data;
     }
 
-    // 🔁 PREVENT DUPLICATE PARALLEL REQUESTS
+    //
+    // DEDUPE
+    //
     if (pending.has(url)) {
       return pending.get(url);
     }
 
-    const request = client.get(url, {
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122 Safari/537.36",
-        "Accept":
-          "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-        "Accept-Language": "en-US,en;q=0.9",
-        "Referer": this.baseUrl,
-        "Origin": this.baseUrl,
-        "Connection": "keep-alive"
-      },
-      timeout: 15000
-    })
-    .then(response => {
-      // 💾 SAVE TO CACHE
-      cache.set(url, {
-        data: response.data,
-        time: Date.now()
-      });
+    const request = client
+      .get(url, {
+        timeout: 15000,
 
-      pending.delete(url);
-      return response.data;
-    })
-    .catch(error => {
-      pending.delete(url);
-      console.error(error);
-      return '';
-    });
+        httpAgent,
+
+        httpsAgent,
+
+        headers: {
+          ...this.getDefaultHeaders(),
+
+          Referer: this.baseUrl,
+
+          Origin: this.baseUrl,
+
+          ...(axiosConfig.headers || {})
+        },
+
+        ...axiosConfig
+      })
+
+      .then((response) => {
+        cache.set(url, {
+          data: response.data,
+          time: Date.now()
+        });
+
+        pending.delete(url);
+
+        return response.data;
+      })
+
+      .catch((error) => {
+        pending.delete(url);
+
+        logger.error(
+          {
+            url,
+            status:
+              error.response?.status,
+            message: error.message
+          },
+          'fetchHtml failed'
+        );
+
+        throw error;
+      });
 
     pending.set(url, request);
 
     return request;
   }
 
-  /* ========================= */
-
-  async fetchJson(url) {
-
+  //
+  // PATCHED fetchJson
+  //
+  async fetchJson(
+    url,
+    axiosConfig = {}
+  ) {
     try {
-      const response = await client.get(url, {
-        headers: {
-          "User-Agent":
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122 Safari/537.36",
-          "Accept": "application/json, text/plain, */*",
-          "Referer": this.baseUrl
-        },
-        timeout: 15000
-      });
+      const response =
+        await client.get(url, {
+          timeout: 15000,
+
+          httpAgent,
+
+          httpsAgent,
+
+          headers: {
+            ...this.getDefaultHeaders(),
+
+            Accept:
+              'application/json, text/plain, */*',
+
+            Referer: this.baseUrl,
+
+            ...(axiosConfig.headers || {})
+          },
+
+          ...axiosConfig
+        });
 
       return response.data;
-
     } catch (error) {
-      console.error("fetchJson error", error);
+      logger.error(
+        {
+          url,
+          status:
+            error.response?.status,
+          message: error.message
+        },
+        'fetchJson error'
+      );
+
       return null;
     }
   }
@@ -127,22 +261,36 @@ class Provider {
 
   page(skip) {
     if (skip) {
-      const page = Math.ceil((skip || 0) / this.limit);
+      const page = Math.ceil(
+        (skip || 0) / this.limit
+      );
+
       if (page === 0) return '';
+
       return `${page}`;
     }
+
     return '';
   }
 
-  handleSearch({ extra: { search: keyword } }) {
+  handleSearch({
+    extra: { search: keyword }
+  }) {
     return `/search/${keyword}/`;
   }
 
-  handleGenre({ extra: { genre } }) {
+  handleGenre({
+    extra: { genre }
+  }) {
     return '?genre=' + genre;
   }
 
-  handlePagination(url, { extra: { skip } }) {
+  handlePagination(
+    url,
+    {
+      extra: { skip }
+    }
+  ) {
     return `?skip=${skip}`;
   }
 
@@ -151,50 +299,92 @@ class Provider {
   }
 
   getAnalyticEvent(event, id) {
-    if (id) return `${event}-${id}`;
+    if (id) {
+      return `${event}-${id}`;
+    }
+
     return `${event}-${this.getName()}`;
   }
 
   async handleCatalog(args) {
-    if (args.type === Provider.TYPE && this.activate(args.id)) {
+    if (
+      args.type === Provider.TYPE &&
+      this.activate(args.id)
+    ) {
+      logger.info(
+        { args },
+        'handleCatalog'
+      );
 
-      logger.info({ args }, 'handleCatalog');
-
-      let url = this.getInitialUrl(args.id);
+      let url =
+        this.getInitialUrl(args.id);
 
       if (args.extra) {
-
         if (args.extra.search) {
-          url = this.handleSearch(args);
+          url =
+            this.handleSearch(args);
         }
 
         if (args.extra.genre) {
-  url = this.handleGenre(args);
-}
-
+          url =
+            this.handleGenre(args);
+        }
       }
 
       if (args.extra.skip) {
-        const paginated = this.handlePagination(url, args);
+        const paginated =
+          this.handlePagination(
+            url,
+            args
+          );
 
-        if (paginated.startsWith('http')) {
+        if (
+          paginated.startsWith(
+            'http'
+          )
+        ) {
           url = paginated;
         } else {
           url += paginated;
         }
       }
 
-      if (url.match(/https?:\/\/.*https?:\/\//)) {
-        logger.error("❌ Broken URL detected:", url);
+      if (
+        url.match(
+          /https?:\/\/.*https?:\/\//
+        )
+      ) {
+        logger.error(
+          { url },
+          'Broken URL detected'
+        );
+
         return { metas: [] };
       }
 
-      const html = await this.fetchHtml(url).catch(() => '');
-      const metas = this.getCatalogMetas.length >= 2
-  ? this.getCatalogMetas(html, url)   // only Spankbang uses this
-  : this.getCatalogMetas(html);       // all others unchanged
+      const html =
+        await this.fetchHtml(
+          url
+        ).catch(() => '');
 
-      logger.debug({ metasSize: metas.length }, 'catalog');
+      const metas =
+        this.getCatalogMetas
+          .length >= 2
+          ? this.getCatalogMetas(
+              html,
+              url
+            )
+          : this.getCatalogMetas(
+              html
+            );
+
+      logger.debug(
+        {
+          metasSize:
+            metas.length
+        },
+        'catalog'
+      );
 
       return { metas };
     }
@@ -203,9 +393,15 @@ class Provider {
   }
 
   async handleMeta(args) {
+    if (
+      args.type === Provider.TYPE &&
+      this.activate(args.id)
+    ) {
+      const meta =
+        await this.getMetadata(
+          args
+        );
 
-    if (args.type === Provider.TYPE && this.activate(args.id)) {
-      const meta = await this.getMetadata(args);
       return { meta };
     }
 
@@ -213,15 +409,26 @@ class Provider {
   }
 
   async getMetadata(args) {
-
-    logger.info({ args }, 'getMetadata');
+    logger.info(
+      { args },
+      'getMetadata'
+    );
 
     const { id } = args;
 
-    const result = await this.fetchHtml(id)
-      .then(html => this.parseVideoPage({ id, html }));
+    const result =
+      await this.fetchHtml(id)
+        .then((html) =>
+          this.parseVideoPage({
+            id,
+            html
+          })
+        );
 
-    if (result && result.metaResponse) {
+    if (
+      result &&
+      result.metaResponse
+    ) {
       return result.metaResponse;
     }
 
@@ -229,85 +436,77 @@ class Provider {
   }
 
   async handleStream(args) {
-
     const { id } = args;
 
-    if (args.type === Provider.TYPE && this.activate(id)) {
+    if (
+      args.type === Provider.TYPE &&
+      this.activate(id)
+    ) {
+      logger.info(
+        { args },
+        'handleStream'
+      );
 
-      logger.info({ args }, 'handleStream');
-
-      return this.processStreams(args);
+      return this.processStreams(
+        args
+      );
     }
 
     return { streams: [] };
   }
 
-  async processStreams({ id }) {
+  async processStreams({
+    id
+  }) {
+    const html =
+      await this.fetchHtml(id);
 
-    const html = await this.fetchHtml(id);
+    const hls = html.match(
+      /https?:\/\/[^\s"'<>]+\.m3u8[^\s"'<>]*/i
+    );
 
-    const hls = html.match(/https?:\/\/[^\s"'<>]+\.m3u8[^\s"'<>]*/i);
     if (hls) {
-      return this.getStreams({ videoPageUrl: this.cleanUrl(hls[0]) });
+      return this.getStreams({
+        videoPageUrl:
+          this.cleanUrl(hls[0])
+      });
     }
 
-    const dash = html.match(/https?:\/\/[^\s"'<>]+\.mpd[^\s"'<>]*/i);
+    const dash = html.match(
+      /https?:\/\/[^\s"'<>]+\.mpd[^\s"'<>]*/i
+    );
+
     if (dash) {
       return {
-        streams: [{
-          type: 'movie',
-          url: this.cleanUrl(dash[0]),
-          name: 'DASH'
-        }]
-      };
-    } 
-
-    const meta = await this.parseVideoPage({ id, html });
-
-if (!meta) {
-  return { streams: [] };
-}
-
-// 🔥 USE CUSTOM STREAMS IF AVAILABLE
-if (meta.streams && meta.streams.length) {
-  return { streams: meta.streams };
-}
-
-    if (meta.videoPageUrl && meta.videoPageUrl.includes('/embed/')) {
-
-      const embedHtml = await this.fetchHtml(meta.videoPageUrl);
-
-      const m3u8 = embedHtml.match(/(?:https?:)?\/\/[^\s"'<>]+\.m3u8[^\s"'<>]*/i);
-
-      if (m3u8) {
-
-        let url = m3u8[0];
-
-        if (url.startsWith("//")) {
-          url = "https:" + url;
-        }
-
-        meta.videoPageUrl = this.cleanUrl(url);
-      }
-    }
-
-    const result = await this.getStreams(meta);
-
-    if (result.streams && result.streams.length) {
-      return result;
-    }
-
-    const mp4 = html.match(/https?:\/\/[^\s"'<>]+\.mp4[^\s"'<>]*/i);
-    if (mp4) {
-      return {
-        streams: [{
-          type: 'movie',
-          url: this.cleanUrl(mp4[0]),
-          name: 'MP4',
-          behaviorHints: {
-            notWebReady: false
+        streams: [
+          {
+            type: 'movie',
+            url:
+              this.cleanUrl(
+                dash[0]
+              ),
+            name: 'DASH'
           }
-        }]
+        ]
+      };
+    }
+
+    const meta =
+      await this.parseVideoPage({
+        id,
+        html
+      });
+
+    if (!meta) {
+      return { streams: [] };
+    }
+
+    if (
+      meta.streams &&
+      meta.streams.length
+    ) {
+      return {
+        streams: meta.streams
       };
     }
 
@@ -315,51 +514,81 @@ if (meta.streams && meta.streams.length) {
   }
 
   getStreams(meta) {
-
     if (!meta.videoPageUrl) {
-      return Promise.resolve({ streams: [] });
-    }
-
-    if (/\.mp4(\?|$)/i.test(meta.videoPageUrl)) {
       return Promise.resolve({
-        streams: [{
-          type: 'movie',
-          url: meta.videoPageUrl,
-          name: 'MP4'
-        }]
+        streams: []
       });
     }
 
-    return this.fetchHtml(meta.videoPageUrl)
+    if (
+      /\.mp4(\?|$)/i.test(
+        meta.videoPageUrl
+      )
+    ) {
+      return Promise.resolve({
+        streams: [
+          {
+            type: 'movie',
+            url:
+              meta.videoPageUrl,
+            name: 'MP4'
+          }
+        ]
+      });
+    }
 
-      .then(content => {
-
-        if (content.includes("#EXTM3U")) {
-          return this.parseM3u8(content);
+    return this.fetchHtml(
+      meta.videoPageUrl
+    )
+      .then((content) => {
+        if (
+          content.includes(
+            '#EXTM3U'
+          )
+        ) {
+          return this.parseM3u8(
+            content
+          );
         }
 
         return [];
-
       })
 
-      .then(streams =>
-        streams.map(stream =>
-          this.transformStream(meta.videoPageUrl, stream)
+      .then((streams) =>
+        streams.map((stream) =>
+          this.transformStream(
+            meta.videoPageUrl,
+            stream
+          )
         )
       )
 
-      .then(streams => ({ streams }));
+      .then((streams) => ({
+        streams
+      }));
   }
 
-  transformStream(baseUrl, stream) {
-
-    if (!stream.url) return stream;
-
-    if (stream.url.startsWith('http')) {
+  transformStream(
+    baseUrl,
+    stream
+  ) {
+    if (!stream.url) {
       return stream;
     }
 
-    const base = baseUrl.substring(0, baseUrl.lastIndexOf('/') + 1);
+    if (
+      stream.url.startsWith(
+        'http'
+      )
+    ) {
+      return stream;
+    }
+
+    const base =
+      baseUrl.substring(
+        0,
+        baseUrl.lastIndexOf('/') + 1
+      );
 
     return {
       ...stream,
@@ -368,48 +597,57 @@ if (meta.streams && meta.streams.length) {
   }
 
   parseM3u8(content) {
-
     const streams = [];
 
-    const parser = new m3u8.Parser();
+    const parser =
+      new m3u8.Parser();
 
     parser.push(content);
     parser.end();
 
     try {
+      parser.manifest.playlists.forEach(
+        (playlist) => {
+          const height =
+            playlist.attributes
+              ?.RESOLUTION
+              ?.height || 'auto';
 
-      parser.manifest.playlists.forEach(playlist => {
+          streams.push({
+            resolution:
+              height + 'p',
 
-        const height =
-          playlist.attributes?.RESOLUTION?.height || 'auto';
-
-        streams.push({
-          resolution: height + 'p',
-          url: playlist.uri
-        });
-
-      });
+            url: playlist.uri
+          });
+        }
+      );
 
       streams.sort(
         (a, b) =>
-          parseInt(b.resolution) -
-          parseInt(a.resolution)
+          parseInt(
+            b.resolution
+          ) -
+          parseInt(
+            a.resolution
+          )
       );
 
-      logger.debug({ streams }, 'streams', streams.length);
-
-      return streams.map(stream => ({
-        type: 'movie',
-        url: stream.url,
-        name: stream.resolution,
-        behaviorHints: {
-          notWebReady: true
-        }
-      }));
-
+      return streams.map(
+        (stream) => ({
+          type: 'movie',
+          url: stream.url,
+          name:
+            stream.resolution,
+          behaviorHints: {
+            notWebReady: true
+          }
+        })
+      );
     } catch (e) {
-
-      console.error('parseM3u8 error', e);
+      logger.error(
+        { error: e.message },
+        'parseM3u8 error'
+      );
 
       return streams;
     }
@@ -420,7 +658,8 @@ if (meta.streams && meta.streams.length) {
   }
 
   track() {}
-
 }
 
 module.exports = Provider;
+module.exports.client = client;
+module.exports.jar = jar;
