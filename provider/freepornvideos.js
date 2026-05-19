@@ -20,6 +20,13 @@ const inFlight = new Map();
 
 let refreshingSession = null;
 
+const sessionStore = {
+  cookies: '',
+  userAgent:
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
+  created: 0
+};
+
 
 
 const QUALITY_REGEX =
@@ -108,8 +115,6 @@ class FreePornVideosProvider extends Provider {
       Pragma: 'no-cache',
 
       Referer: this.baseUrl,
-
-      Origin: this.baseUrl,
 
       DNT: '1',
 
@@ -264,9 +269,9 @@ await jar.removeAllCookies();
 
 for (const cookie of cookies) {
   await jar.setCookie(
-    `${cookie.name}=${cookie.value}`,
-    this.baseUrl
-  );
+  `${cookie.name}=${cookie.value}; Domain=${cookie.domain}; Path=${cookie.path || '/'}`,
+  this.baseUrl
+);
 }
 
         sessionStore.created =
@@ -316,7 +321,8 @@ for (const cookie of cookies) {
         let html;
 
         const hasSession =
-  !!sessionStore.created;
+  sessionStore.created &&
+  Date.now() - sessionStore.created < SESSION_TTL;
 
         //
         // TRY SAVED SESSION
