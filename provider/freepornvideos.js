@@ -1,6 +1,4 @@
-const {
-  jar
-} = require('./provider');
+const { jar } = require('./provider');
 const axios = require('axios');
 const { load } = require('cheerio');
 const logger = require('../logger');
@@ -12,7 +10,8 @@ const DEFAULT_POSTER =
 
 const HTML_TTL = 1000 * 60 * 5;
 const META_TTL = 1000 * 60 * 5;
-const SESSION_TTL = 1000 * 60 * 60 * 24;
+const SESSION_TTL =
+  1000 * 60 * 60 * 24;
 
 const htmlCache = new Map();
 const metaCache = new Map();
@@ -21,13 +20,10 @@ const inFlight = new Map();
 let refreshingSession = null;
 
 const sessionStore = {
-  cookies: '',
   userAgent:
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
   created: 0
 };
-
-
 
 const QUALITY_REGEX =
   /(\d{3,4})[pm]?\.mp4/i;
@@ -53,13 +49,16 @@ const NETWORKS = [
   ['Naughty America', 'naughtyamerica-com']
 ];
 
-const cleanTitle = (title = '') =>
+const cleanTitle = (
+  title = ''
+) =>
   title
-    .replace(/free porn videos/gi, '')
+    .replace(
+      /free porn videos/gi,
+      ''
+    )
     .replace(/\s+/g, ' ')
     .trim();
-
-
 
 class FreePornVideosProvider extends Provider {
   constructor() {
@@ -69,9 +68,6 @@ class FreePornVideosProvider extends Provider {
       24
     );
 
-    //
-    // PREWARM SESSION
-    //
     setTimeout(() => {
       this.warmup().catch(() => {});
     }, 3000);
@@ -82,7 +78,9 @@ class FreePornVideosProvider extends Provider {
   }
 
   normalizeUrl(url) {
-    if (!url) return null;
+    if (!url) {
+      return null;
+    }
 
     if (url.startsWith('//')) {
       return `https:${url}`;
@@ -114,7 +112,9 @@ class FreePornVideosProvider extends Provider {
 
       Pragma: 'no-cache',
 
-      Referer: this.baseUrl,
+      Referer: `${this.baseUrl}/`,
+
+      Origin: this.baseUrl,
 
       DNT: '1',
 
@@ -142,26 +142,34 @@ class FreePornVideosProvider extends Provider {
         '?0',
 
       'sec-ch-ua-platform':
-        '"Windows"',
-
-      
+        '"Windows"'
     };
   }
 
   isBlocked(html) {
-  if (!html) {
-    return true;
-  }
+    if (!html) {
+      return true;
+    }
 
-  return (
-    /Just a moment/i.test(html) ||
-    /cf-challenge/i.test(html) ||
-    /challenge-platform/i.test(html) ||
-    /turnstile/i.test(html) ||
-    /Enable JavaScript and cookies/i.test(html) ||
-    /Checking your browser/i.test(html)
-  );
-}
+    return (
+      /Just a moment/i.test(
+        html
+      ) ||
+      /cf-challenge/i.test(
+        html
+      ) ||
+      /challenge-platform/i.test(
+        html
+      ) ||
+      /turnstile/i.test(html) ||
+      /Enable JavaScript and cookies/i.test(
+        html
+      ) ||
+      /Checking your browser/i.test(
+        html
+      )
+    );
+  }
 
   async warmup() {
     try {
@@ -169,20 +177,17 @@ class FreePornVideosProvider extends Provider {
         'Starting FreePornVideos warmup'
       );
 
-      //
-      // FORCE FRESH REQUEST
-      //
       await this.fetchHtml(
         `${this.baseUrl}/latest-updates/?warmup=${Date.now()}`
       );
 
       logger.info(
-  {
-    sessionCreated:
-      sessionStore.created
-  },
-  'FreePornVideos session warmed'
-);
+        {
+          sessionCreated:
+            sessionStore.created
+        },
+        'FreePornVideos session warmed'
+      );
     } catch (err) {
       logger.error(
         {
@@ -205,7 +210,8 @@ class FreePornVideosProvider extends Provider {
     refreshingSession = (async () => {
       try {
         if (
-          !process.env.FLARESOLVERR_URL
+          !process.env
+            .FLARESOLVERR_URL
         ) {
           throw new Error(
             'No FlareSolverr configured'
@@ -220,25 +226,28 @@ class FreePornVideosProvider extends Provider {
 
         logger.info(
           {
-            flareSolverr: flareUrl
+            flareSolverr:
+              flareUrl
           },
           'Refreshing session using FlareSolverr'
         );
 
-        const response = await axios.post(
-  flareUrl,
-  {
-    cmd: 'request.get',
-    url: this.baseUrl,
-    maxTimeout: 60000
-  },
-  {
-    headers: {
-      'Content-Type': 'application/json'
-    },
-    timeout: 70000
-  }
-);
+        const response =
+          await axios.post(
+            flareUrl,
+            {
+              cmd: 'request.get',
+              url: `${this.baseUrl}/latest-updates/`,
+              maxTimeout: 60000
+            },
+            {
+              headers: {
+                'Content-Type':
+                  'application/json'
+              },
+              timeout: 70000
+            }
+          );
 
         if (
           !response.data ||
@@ -251,28 +260,51 @@ class FreePornVideosProvider extends Provider {
 
         const solution =
           response.data.solution;
-if (solution.userAgent) {
-  sessionStore.userAgent =
-    solution.userAgent;
-}
+
+        if (
+          solution.userAgent
+        ) {
+          sessionStore.userAgent =
+            solution.userAgent;
+        }
 
         const cookies =
-  solution.cookies || [];
+          solution.cookies || [];
 
-if (!cookies.length) {
-  throw new Error(
-    'FlareSolverr returned no cookies'
-  );
-}
+        if (!cookies.length) {
+          throw new Error(
+            'FlareSolverr returned no cookies'
+          );
+        }
 
-await jar.removeAllCookies();
+        await jar.removeAllCookies();
 
-for (const cookie of cookies) {
-  await jar.setCookie(
-  `${cookie.name}=${cookie.value}; Domain=${cookie.domain}; Path=${cookie.path || '/'}`,
-  this.baseUrl
-);
-}
+        for (const cookie of cookies) {
+          try {
+            const cookieString = [
+              `${cookie.name}=${cookie.value}`,
+              `Domain=${cookie.domain}`,
+              `Path=${
+                cookie.path || '/'
+              }`
+            ].join('; ');
+
+            await jar.setCookie(
+              cookieString,
+              this.baseUrl
+            );
+          } catch (err) {
+            logger.warn(
+              {
+                cookie:
+                  cookie.name,
+                error:
+                  err.message
+              },
+              'Failed setting cookie'
+            );
+          }
+        }
 
         sessionStore.created =
           Date.now();
@@ -284,12 +316,38 @@ for (const cookie of cookies) {
           },
           'Cloudflare session saved'
         );
+      } catch (err) {
+        logger.error(
+          {
+            error: err.message
+          },
+          'Session refresh failed'
+        );
+
+        throw err;
       } finally {
         refreshingSession = null;
       }
     })();
 
     return refreshingSession;
+  }
+
+  async fetchDirect(url) {
+    return super.fetchHtml(url, {
+      headers:
+        this.getHeaders(),
+
+      //
+      // IMPORTANT:
+      // DO NOT PASS custom agents.
+      // axios-cookiejar-support
+      // throws:
+      // "does not support for use
+      // with other http(s).Agent."
+      //
+      jar
+    });
   }
 
   async fetchHtml(
@@ -301,7 +359,8 @@ for (const cookie of cookies) {
 
     if (
       cached &&
-      Date.now() - cached.time <
+      Date.now() -
+        cached.time <
         HTML_TTL
     ) {
       return cached.data;
@@ -318,14 +377,16 @@ for (const cookie of cookies) {
           'Fetching FreePornVideos page'
         );
 
-        let html;
+        let html = null;
 
         const hasSession =
-  sessionStore.created &&
-  Date.now() - sessionStore.created < SESSION_TTL;
+          sessionStore.created &&
+          Date.now() -
+            sessionStore.created <
+            SESSION_TTL;
 
         //
-        // TRY SAVED SESSION
+        // TRY EXISTING SESSION
         //
         if (hasSession) {
           try {
@@ -333,12 +394,15 @@ for (const cookie of cookies) {
               'Using saved Cloudflare session'
             );
 
-            html = await super.fetchHtml(url, {
-  headers: this.getHeaders()
-});
+            html =
+              await this.fetchDirect(
+                url
+              );
 
             if (
-              this.isBlocked(html)
+              this.isBlocked(
+                html
+              )
             ) {
               logger.warn(
                 'Saved session expired'
@@ -347,7 +411,8 @@ for (const cookie of cookies) {
               html = null;
 
               await jar.removeAllCookies();
-sessionStore.created = 0;
+
+              sessionStore.created = 0;
             } else {
               logger.info(
                 'Direct session request succeeded'
@@ -356,7 +421,8 @@ sessionStore.created = 0;
           } catch (err) {
             logger.warn(
               {
-                error: err.message
+                error:
+                  err.message
               },
               'Direct session request failed'
             );
@@ -371,12 +437,15 @@ sessionStore.created = 0;
         if (!html) {
           await this.refreshSession();
 
-          html = await super.fetchHtml(url, {
-  headers: this.getHeaders()
-});
+          html =
+            await this.fetchDirect(
+              url
+            );
 
           if (
-            this.isBlocked(html)
+            this.isBlocked(
+              html
+            )
           ) {
             logger.warn(
               'Blocked even after refresh'
@@ -386,9 +455,6 @@ sessionStore.created = 0;
 
             sessionStore.created = 0;
 
-            //
-            // ONE CLEAN RETRY
-            //
             if (allowRetry) {
               logger.warn(
                 'Retrying request once'
@@ -407,14 +473,23 @@ sessionStore.created = 0;
         }
 
         //
-        // CACHE HTML
+        // VALID HTML
         //
-        if (!this.isBlocked(html)) {
-  htmlCache.set(url, {
-    data: html,
-    time: Date.now()
-  });
-}
+        if (
+          !html ||
+          !html.includes(
+            '</html>'
+          )
+        ) {
+          throw new Error(
+            'Invalid HTML response'
+          );
+        }
+
+        htmlCache.set(url, {
+          data: html,
+          time: Date.now()
+        });
 
         if (
           htmlCache.size > 300
@@ -430,19 +505,26 @@ sessionStore.created = 0;
 
         return html;
       } catch (error) {
-if (error.response?.status === 403) {
-  await jar.removeAllCookies();
-  sessionStore.created = 0;
-}
+        if (
+          error.response
+            ?.status === 403
+        ) {
+          await jar.removeAllCookies();
+
+          sessionStore.created = 0;
+        }
+
         logger.error(
           {
             url,
             message:
               error.message,
             status:
-              error.response?.status,
+              error.response
+                ?.status,
             data:
-              error.response?.data
+              error.response
+                ?.data
           },
           'FreePornVideos fetch failed'
         );
@@ -558,7 +640,9 @@ if (error.response?.status === 403) {
         }
 
         const id =
-          this.normalizeUrl(href)
+          this.normalizeUrl(
+            href
+          )
             .split('?')[0]
             .replace(/\/$/, '');
 
@@ -569,12 +653,23 @@ if (error.response?.status === 403) {
         seen.add(id);
 
         const container =
-          link.closest('.item') ||
-          link.closest('.thumb') ||
-          link.parent();
+          link.closest('.item')
+            .length
+            ? link.closest(
+                '.item'
+              )
+            : link.closest(
+                '.thumb'
+              ).length
+            ? link.closest(
+                '.thumb'
+              )
+            : link.parent();
 
         let title =
-          link.attr('title') ||
+          link.attr(
+            'title'
+          ) ||
           link
             .find('img')
             .attr('alt') ||
@@ -615,7 +710,8 @@ if (error.response?.status === 403) {
         poster =
           this.normalizeUrl(
             poster
-          ) || DEFAULT_POSTER;
+          ) ||
+          DEFAULT_POSTER;
 
         metas.push(
           new meta.MetaPreview(
@@ -648,7 +744,8 @@ if (error.response?.status === 403) {
 
     if (
       cached &&
-      Date.now() - cached.time <
+      Date.now() -
+        cached.time <
         META_TTL
     ) {
       return cached.data
@@ -670,18 +767,6 @@ if (error.response?.status === 403) {
       data: parsed,
       time: Date.now()
     });
-
-    if (
-      metaCache.size > 300
-    ) {
-      const firstKey =
-        metaCache.keys().next()
-          .value;
-
-      metaCache.delete(
-        firstKey
-      );
-    }
 
     return parsed.metaResponse;
   }
@@ -761,7 +846,9 @@ if (error.response?.status === 403) {
         }
 
         if (
-          !studios.includes(text)
+          !studios.includes(
+            text
+          )
         ) {
           studios.push(text);
         }
@@ -837,7 +924,9 @@ if (error.response?.status === 403) {
             QUALITY_REGEX
           );
 
-        if (qualityMatch) {
+        if (
+          qualityMatch
+        ) {
           quality = `${qualityMatch[1]}p`;
         }
 
@@ -883,9 +972,12 @@ if (error.response?.status === 403) {
     }
 
     streams.sort((a, b) => {
-      const getQ = (q) => {
-        if (q === 'auto')
+      const getQ = (
+        q
+      ) => {
+        if (q === 'auto') {
           return -1;
+        }
 
         return (
           parseInt(q) || 0
@@ -905,7 +997,8 @@ if (error.response?.status === 403) {
         cleanTitle(title),
         {
           description,
-          background: poster,
+          background:
+            poster,
           poster,
           posterShape:
             'landscape',
@@ -951,7 +1044,8 @@ if (error.response?.status === 403) {
 
     if (
       cached &&
-      Date.now() - cached.time <
+      Date.now() -
+        cached.time <
         META_TTL
     ) {
       parsed = cached.data;
