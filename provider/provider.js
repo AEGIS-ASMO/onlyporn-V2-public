@@ -3,31 +3,16 @@ const { wrapper } = require('axios-cookiejar-support');
 const { CookieJar } = require('tough-cookie');
 
 const jar = new CookieJar();
-
-//
-// AXIOS CLIENT
-//
-// IMPORTANT:
-// Do NOT use custom httpAgent/httpsAgent
-// with axios-cookiejar-support.
-//
-const client = wrapper(
-  axios.create({
-    jar,
-    timeout: 15000,
-    maxRedirects: 5,
-    decompress: true
-  })
-);
-
+const client = wrapper(axios.create({ jar }));
 const m3u8 = require('m3u8-parser');
 const logger = require('../logger');
 
-//
-// GLOBAL CACHE
-//
-const cache = new Map();
-const pending = new Map();
+/* =========================
+   🔥 ADDED (SAFE GLOBALS)
+========================= */
+const cache = new Map();     // 🧠 response cache
+const pending = new Map();   // 🔁 request deduplication
+/* ========================= */
 
 class Provider {
   static LIMIT = 50;
@@ -57,173 +42,76 @@ class Provider {
     return new Provider('', 'default');
   }
 
-  //
-  // DEFAULT BROWSER HEADERS
-  //
-  getDefaultHeaders() {
-    return {
-      'User-Agent':
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
+  /* =========================
+     🚀 OPTIMIZED fetchHtml
+  ========================= */
+  async fetchHtml(url) {
+    console.info('fetching url', url);
 
-      Accept:
-        'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
-
-      'Accept-Language':
-        'en-US,en;q=0.9',
-
-      'Accept-Encoding':
-        'gzip, deflate, br',
-
-      'Cache-Control':
-        'no-cache',
-
-      Pragma: 'no-cache',
-
-      DNT: '1',
-
-      Connection: 'keep-alive',
-
-      'Upgrade-Insecure-Requests':
-        '1',
-
-      'Sec-Fetch-Dest':
-        'document',
-
-      'Sec-Fetch-Mode':
-        'navigate',
-
-      'Sec-Fetch-Site':
-        'same-origin',
-
-      'Sec-Fetch-User':
-        '?1',
-
-      'sec-ch-ua':
-        '"Chromium";v="137", "Not/A)Brand";v="24"',
-
-      'sec-ch-ua-mobile':
-        '?0',
-
-      'sec-ch-ua-platform':
-        '"Windows"'
-    };
-  }
-
-  //
-  // PATCHED fetchHtml
-  //
-  async fetchHtml(
-    url,
-    axiosConfig = {}
-  ) {
-    logger.info({ url }, 'fetchHtml');
-
-    //
-    // CACHE
-    //
+    // ⚡ CACHE HIT (5 sec TTL)
     const cached = cache.get(url);
-
-    if (
-      cached &&
-      Date.now() - cached.time < 5000
-    ) {
+    if (cached && (Date.now() - cached.time < 5000)) {
       return cached.data;
     }
 
-    //
-    // DEDUPE
-    //
+    // 🔁 PREVENT DUPLICATE PARALLEL REQUESTS
     if (pending.has(url)) {
       return pending.get(url);
     }
 
-    const request = client
-      .get(url, {
-        timeout: 15000,
-
-        headers: {
-          ...this.getDefaultHeaders(),
-
-          Referer: this.baseUrl,
-
-          Origin: this.baseUrl,
-
-          ...(axiosConfig.headers || {})
-        },
-
-        ...axiosConfig
-      })
-
-      .then((response) => {
-        cache.set(url, {
-          data: response.data,
-          time: Date.now()
-        });
-
-        pending.delete(url);
-
-        return response.data;
-      })
-
-      .catch((error) => {
-        pending.delete(url);
-
-        logger.error(
-          {
-            url,
-            status:
-              error.response?.status,
-            message: error.message
-          },
-          'fetchHtml failed'
-        );
-
-        throw error;
+    const request = client.get(url, {
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122 Safari/537.36",
+        "Accept":
+          "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Referer": this.baseUrl,
+        "Origin": this.baseUrl,
+        "Connection": "keep-alive"
+      },
+      timeout: 15000
+    })
+    .then(response => {
+      // 💾 SAVE TO CACHE
+      cache.set(url, {
+        data: response.data,
+        time: Date.now()
       });
+
+      pending.delete(url);
+      return response.data;
+    })
+    .catch(error => {
+      pending.delete(url);
+      console.error(error);
+      return '';
+    });
 
     pending.set(url, request);
 
     return request;
   }
 
-  //
-  // PATCHED fetchJson
-  //
-  async fetchJson(
-    url,
-    axiosConfig = {}
-  ) {
+  /* ========================= */
+
+  async fetchJson(url) {
+
     try {
-      const response =
-        await client.get(url, {
-          timeout: 15000,
-
-          headers: {
-            ...this.getDefaultHeaders(),
-
-            Accept:
-              'application/json, text/plain, */*',
-
-            Referer: this.baseUrl,
-
-            ...(axiosConfig.headers || {})
-          },
-
-          ...axiosConfig
-        });
+      const response = await client.get(url, {
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122 Safari/537.36",
+          "Accept": "application/json, text/plain, */*",
+          "Referer": this.baseUrl
+        },
+        timeout: 15000
+      });
 
       return response.data;
-    } catch (error) {
-      logger.error(
-        {
-          url,
-          status:
-            error.response?.status,
-          message: error.message
-        },
-        'fetchJson error'
-      );
 
+    } catch (error) {
+      console.error("fetchJson error", error);
       return null;
     }
   }
@@ -239,36 +127,22 @@ class Provider {
 
   page(skip) {
     if (skip) {
-      const page = Math.ceil(
-        (skip || 0) / this.limit
-      );
-
+      const page = Math.ceil((skip || 0) / this.limit);
       if (page === 0) return '';
-
       return `${page}`;
     }
-
     return '';
   }
 
-  handleSearch({
-    extra: { search: keyword }
-  }) {
+  handleSearch({ extra: { search: keyword } }) {
     return `/search/${keyword}/`;
   }
 
-  handleGenre({
-    extra: { genre }
-  }) {
+  handleGenre({ extra: { genre } }) {
     return '?genre=' + genre;
   }
 
-  handlePagination(
-    url,
-    {
-      extra: { skip }
-    }
-  ) {
+  handlePagination(url, { extra: { skip } }) {
     return `?skip=${skip}`;
   }
 
@@ -277,92 +151,50 @@ class Provider {
   }
 
   getAnalyticEvent(event, id) {
-    if (id) {
-      return `${event}-${id}`;
-    }
-
+    if (id) return `${event}-${id}`;
     return `${event}-${this.getName()}`;
   }
 
   async handleCatalog(args) {
-    if (
-      args.type === Provider.TYPE &&
-      this.activate(args.id)
-    ) {
-      logger.info(
-        { args },
-        'handleCatalog'
-      );
+    if (args.type === Provider.TYPE && this.activate(args.id)) {
 
-      let url =
-        this.getInitialUrl(args.id);
+      logger.info({ args }, 'handleCatalog');
+
+      let url = this.getInitialUrl(args.id);
 
       if (args.extra) {
+
         if (args.extra.search) {
-          url =
-            this.handleSearch(args);
+          url = this.handleSearch(args);
         }
 
         if (args.extra.genre) {
-          url =
-            this.handleGenre(args);
-        }
+  url = this.handleGenre(args);
+}
+
       }
 
       if (args.extra.skip) {
-        const paginated =
-          this.handlePagination(
-            url,
-            args
-          );
+        const paginated = this.handlePagination(url, args);
 
-        if (
-          paginated.startsWith(
-            'http'
-          )
-        ) {
+        if (paginated.startsWith('http')) {
           url = paginated;
         } else {
           url += paginated;
         }
       }
 
-      if (
-        url.match(
-          /https?:\/\/.*https?:\/\//
-        )
-      ) {
-        logger.error(
-          { url },
-          'Broken URL detected'
-        );
-
+      if (url.match(/https?:\/\/.*https?:\/\//)) {
+        logger.error("❌ Broken URL detected:", url);
         return { metas: [] };
       }
 
-      const html =
-        await this.fetchHtml(
-          url
-        ).catch(() => '');
+      const html = await this.fetchHtml(url).catch(() => '');
+      const metas = this.getCatalogMetas.length >= 2
+  ? this.getCatalogMetas(html, url)   // only Spankbang uses this
+  : this.getCatalogMetas(html);       // all others unchanged
 
-      const metas =
-        this.getCatalogMetas
-          .length >= 2
-          ? this.getCatalogMetas(
-              html,
-              url
-            )
-          : this.getCatalogMetas(
-              html
-            );
-
-      logger.debug(
-        {
-          metasSize:
-            metas.length
-        },
-        'catalog'
-      );
+      logger.debug({ metasSize: metas.length }, 'catalog');
 
       return { metas };
     }
@@ -371,15 +203,9 @@ class Provider {
   }
 
   async handleMeta(args) {
-    if (
-      args.type === Provider.TYPE &&
-      this.activate(args.id)
-    ) {
-      const meta =
-        await this.getMetadata(
-          args
-        );
 
+    if (args.type === Provider.TYPE && this.activate(args.id)) {
+      const meta = await this.getMetadata(args);
       return { meta };
     }
 
@@ -387,26 +213,15 @@ class Provider {
   }
 
   async getMetadata(args) {
-    logger.info(
-      { args },
-      'getMetadata'
-    );
+
+    logger.info({ args }, 'getMetadata');
 
     const { id } = args;
 
-    const result =
-      await this.fetchHtml(id)
-        .then((html) =>
-          this.parseVideoPage({
-            id,
-            html
-          })
-        );
+    const result = await this.fetchHtml(id)
+      .then(html => this.parseVideoPage({ id, html }));
 
-    if (
-      result &&
-      result.metaResponse
-    ) {
+    if (result && result.metaResponse) {
       return result.metaResponse;
     }
 
@@ -414,77 +229,85 @@ class Provider {
   }
 
   async handleStream(args) {
+
     const { id } = args;
 
-    if (
-      args.type === Provider.TYPE &&
-      this.activate(id)
-    ) {
-      logger.info(
-        { args },
-        'handleStream'
-      );
+    if (args.type === Provider.TYPE && this.activate(id)) {
 
-      return this.processStreams(
-        args
-      );
+      logger.info({ args }, 'handleStream');
+
+      return this.processStreams(args);
     }
 
     return { streams: [] };
   }
 
-  async processStreams({
-    id
-  }) {
-    const html =
-      await this.fetchHtml(id);
+  async processStreams({ id }) {
 
-    const hls = html.match(
-      /https?:\/\/[^\s"'<>]+\.m3u8[^\s"'<>]*/i
-    );
+    const html = await this.fetchHtml(id);
 
+    const hls = html.match(/https?:\/\/[^\s"'<>]+\.m3u8[^\s"'<>]*/i);
     if (hls) {
-      return this.getStreams({
-        videoPageUrl:
-          this.cleanUrl(hls[0])
-      });
+      return this.getStreams({ videoPageUrl: this.cleanUrl(hls[0]) });
     }
 
-    const dash = html.match(
-      /https?:\/\/[^\s"'<>]+\.mpd[^\s"'<>]*/i
-    );
-
+    const dash = html.match(/https?:\/\/[^\s"'<>]+\.mpd[^\s"'<>]*/i);
     if (dash) {
       return {
-        streams: [
-          {
-            type: 'movie',
-            url:
-              this.cleanUrl(
-                dash[0]
-              ),
-            name: 'DASH'
-          }
-        ]
+        streams: [{
+          type: 'movie',
+          url: this.cleanUrl(dash[0]),
+          name: 'DASH'
+        }]
       };
+    } 
+
+    const meta = await this.parseVideoPage({ id, html });
+
+if (!meta) {
+  return { streams: [] };
+}
+
+// 🔥 USE CUSTOM STREAMS IF AVAILABLE
+if (meta.streams && meta.streams.length) {
+  return { streams: meta.streams };
+}
+
+    if (meta.videoPageUrl && meta.videoPageUrl.includes('/embed/')) {
+
+      const embedHtml = await this.fetchHtml(meta.videoPageUrl);
+
+      const m3u8 = embedHtml.match(/(?:https?:)?\/\/[^\s"'<>]+\.m3u8[^\s"'<>]*/i);
+
+      if (m3u8) {
+
+        let url = m3u8[0];
+
+        if (url.startsWith("//")) {
+          url = "https:" + url;
+        }
+
+        meta.videoPageUrl = this.cleanUrl(url);
+      }
     }
 
-    const meta =
-      await this.parseVideoPage({
-        id,
-        html
-      });
+    const result = await this.getStreams(meta);
 
-    if (!meta) {
-      return { streams: [] };
+    if (result.streams && result.streams.length) {
+      return result;
     }
 
-    if (
-      meta.streams &&
-      meta.streams.length
-    ) {
+    const mp4 = html.match(/https?:\/\/[^\s"'<>]+\.mp4[^\s"'<>]*/i);
+    if (mp4) {
       return {
-        streams: meta.streams
+        streams: [{
+          type: 'movie',
+          url: this.cleanUrl(mp4[0]),
+          name: 'MP4',
+          behaviorHints: {
+            notWebReady: false
+          }
+        }]
       };
     }
 
@@ -492,81 +315,51 @@ class Provider {
   }
 
   getStreams(meta) {
+
     if (!meta.videoPageUrl) {
+      return Promise.resolve({ streams: [] });
+    }
+
+    if (/\.mp4(\?|$)/i.test(meta.videoPageUrl)) {
       return Promise.resolve({
-        streams: []
+        streams: [{
+          type: 'movie',
+          url: meta.videoPageUrl,
+          name: 'MP4'
+        }]
       });
     }
 
-    if (
-      /\.mp4(\?|$)/i.test(
-        meta.videoPageUrl
-      )
-    ) {
-      return Promise.resolve({
-        streams: [
-          {
-            type: 'movie',
-            url:
-              meta.videoPageUrl,
-            name: 'MP4'
-          }
-        ]
-      });
-    }
+    return this.fetchHtml(meta.videoPageUrl)
 
-    return this.fetchHtml(
-      meta.videoPageUrl
-    )
-      .then((content) => {
-        if (
-          content.includes(
-            '#EXTM3U'
-          )
-        ) {
-          return this.parseM3u8(
-            content
-          );
+      .then(content => {
+
+        if (content.includes("#EXTM3U")) {
+          return this.parseM3u8(content);
         }
 
         return [];
+
       })
 
-      .then((streams) =>
-        streams.map((stream) =>
-          this.transformStream(
-            meta.videoPageUrl,
-            stream
-          )
+      .then(streams =>
+        streams.map(stream =>
+          this.transformStream(meta.videoPageUrl, stream)
         )
       )
 
-      .then((streams) => ({
-        streams
-      }));
+      .then(streams => ({ streams }));
   }
 
-  transformStream(
-    baseUrl,
-    stream
-  ) {
-    if (!stream.url) {
+  transformStream(baseUrl, stream) {
+
+    if (!stream.url) return stream;
+
+    if (stream.url.startsWith('http')) {
       return stream;
     }
 
-    if (
-      stream.url.startsWith(
-        'http'
-      )
-    ) {
-      return stream;
-    }
-
-    const base =
-      baseUrl.substring(
-        0,
-        baseUrl.lastIndexOf('/') + 1
-      );
+    const base = baseUrl.substring(0, baseUrl.lastIndexOf('/') + 1);
 
     return {
       ...stream,
@@ -575,57 +368,48 @@ class Provider {
   }
 
   parseM3u8(content) {
+
     const streams = [];
 
-    const parser =
-      new m3u8.Parser();
+    const parser = new m3u8.Parser();
 
     parser.push(content);
     parser.end();
 
     try {
-      parser.manifest.playlists.forEach(
-        (playlist) => {
-          const height =
-            playlist.attributes
-              ?.RESOLUTION
-              ?.height || 'auto';
 
-          streams.push({
-            resolution:
-              height + 'p',
+      parser.manifest.playlists.forEach(playlist => {
 
-            url: playlist.uri
-          });
-        }
-      );
+        const height =
+          playlist.attributes?.RESOLUTION?.height || 'auto';
+
+        streams.push({
+          resolution: height + 'p',
+          url: playlist.uri
+        });
+
+      });
 
       streams.sort(
         (a, b) =>
-          parseInt(
-            b.resolution
-          ) -
-          parseInt(
-            a.resolution
-          )
+          parseInt(b.resolution) -
+          parseInt(a.resolution)
       );
 
-      return streams.map(
-        (stream) => ({
-          type: 'movie',
-          url: stream.url,
-          name:
-            stream.resolution,
-          behaviorHints: {
-            notWebReady: true
-          }
-        })
-      );
+      logger.debug({ streams }, 'streams', streams.length);
+
+      return streams.map(stream => ({
+        type: 'movie',
+        url: stream.url,
+        name: stream.resolution,
+        behaviorHints: {
+          notWebReady: true
+        }
+      }));
+
     } catch (e) {
-      logger.error(
-        { error: e.message },
-        'parseM3u8 error'
-      );
+
+      console.error('parseM3u8 error', e);
 
       return streams;
     }
@@ -636,8 +420,7 @@ class Provider {
   }
 
   track() {}
+
 }
 
 module.exports = Provider;
-module.exports.client = client;
-module.exports.jar = jar;
