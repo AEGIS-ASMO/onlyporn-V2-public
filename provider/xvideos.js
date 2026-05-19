@@ -405,33 +405,44 @@ let background = resolvePoster(
     ========================= */    
     if (streamsResponse?.streams?.length) {    
   
-  streamsResponse.streams = streamsResponse.streams.map(s => {    
-  
-    // ✅ SAFE RESOLUTION FALLBACK    
-    const match = s.url?.match(/(\d{3,4})p/);    
-const resolution =    
-  s.resolution ||    
-  (match ? match[1] + 'p' : null) ||    
-  'unknown';    
-  
-    // ✅ SAFE URL BUILD (DO NOT BREAK PATH)    
-    let finalUrl = s.url;    
-  
-if (!s.url.startsWith('http') && metaData.videoPageUrl) {    
-  const base = metaData.videoPageUrl.substring(    
-    0,    
-    metaData.videoPageUrl.lastIndexOf('/') + 1    
-  );    
-  finalUrl = base + s.url;    
-}    
-  
-    return {    
-      ...s,    
-      url: finalUrl,    
-      name: `XVideos ${resolution}`,    
-      quality: resolution    
-    };    
-  });    
+  streamsResponse.streams = streamsResponse.streams.map(s => {
+
+  const match = s.url?.match(/(\d{3,4})p/);
+
+  const resolution =
+    s.resolution ||
+    (match ? match[1] + 'p' : null) ||
+    'unknown';
+
+  let finalUrl = s.url;
+
+  if (!s.url.startsWith('http') && metaData.videoPageUrl) {
+    const base = metaData.videoPageUrl.substring(
+      0,
+      metaData.videoPageUrl.lastIndexOf('/') + 1
+    );
+
+    finalUrl = base + s.url;
+  }
+
+  return {
+    ...s,
+    url: finalUrl,
+    name: `XVideos ${resolution}`,
+    quality: resolution,
+
+    behaviorHints: {
+      proxyHeaders: {
+        request: {
+          Referer: id,
+          Origin: 'https://www.xvideos.com',
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/137 Safari/537.36'
+        }
+      }
+    }
+  };
+});    
   
   // ✅ SORT PROPERLY    
   streamsResponse.streams.sort((a, b) => {    
