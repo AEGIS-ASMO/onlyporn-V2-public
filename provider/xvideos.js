@@ -576,10 +576,7 @@ let background = resolvePoster(
 
   return streamsResponse;
 }    
-  
-        
-        
-  }    
+      
   
   transformStream(url, stream) {    
     return {    
