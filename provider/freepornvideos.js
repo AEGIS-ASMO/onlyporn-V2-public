@@ -1,27 +1,8 @@
-const http = require('http');
-const https = require('https');
 const axios = require('axios');
 const { load } = require('cheerio');
 const logger = require('../logger');
 const { meta } = require('../model');
 const Provider = require('./provider');
-
-//
-// KEEP-ALIVE AGENTS
-//
-const httpAgent = new http.Agent({
-  keepAlive: true,
-  maxSockets: 50,
-  maxFreeSockets: 10,
-  timeout: 60000
-});
-
-const httpsAgent = new https.Agent({
-  keepAlive: true,
-  maxSockets: 50,
-  maxFreeSockets: 10,
-  timeout: 60000
-});
 
 const DEFAULT_POSTER =
   'https://www.freepornvideos.xxx/favicon.ico';
@@ -249,24 +230,20 @@ class FreePornVideosProvider extends Provider {
           'Refreshing session using FlareSolverr'
         );
 
-        const response =
-          await axios.post(
-            flareUrl,
-            {
-              cmd: 'request.get',
-              url: this.baseUrl,
-              maxTimeout: 60000
-            },
-            {
-              headers: {
-                'Content-Type':
-                  'application/json'
-              },
-              timeout: 70000,
-              httpAgent,
-              httpsAgent
-            }
-          );
+        const response = await axios.post(
+  flareUrl,
+  {
+    cmd: 'request.get',
+    url: this.baseUrl,
+    maxTimeout: 60000
+  },
+  {
+    headers: {
+      'Content-Type': 'application/json'
+    },
+    timeout: 70000
+  }
+);
 
         if (
           !response.data ||
@@ -279,6 +256,10 @@ class FreePornVideosProvider extends Provider {
 
         const solution =
           response.data.solution;
+if (solution.userAgent) {
+  sessionStore.userAgent =
+    solution.userAgent;
+}
 
         const cookies =
           solution.cookies || [];
@@ -356,16 +337,9 @@ class FreePornVideosProvider extends Provider {
               'Using saved Cloudflare session'
             );
 
-            html =
-              await super.fetchHtml(
-                url,
-                {
-                  headers:
-                    this.getHeaders(),
-                  httpAgent,
-                  httpsAgent
-                }
-              );
+            html = await super.fetchHtml(url, {
+  headers: this.getHeaders()
+});
 
             if (
               this.isBlocked(html)
@@ -403,16 +377,9 @@ class FreePornVideosProvider extends Provider {
         if (!html) {
           await this.refreshSession();
 
-          html =
-            await super.fetchHtml(
-              url,
-              {
-                headers:
-                  this.getHeaders(),
-                httpAgent,
-                httpsAgent
-              }
-            );
+          html = await super.fetchHtml(url, {
+  headers: this.getHeaders()
+});
 
           if (
             this.isBlocked(html)
@@ -449,10 +416,12 @@ class FreePornVideosProvider extends Provider {
         //
         // CACHE HTML
         //
-        htmlCache.set(url, {
-          data: html,
-          time: Date.now()
-        });
+        if (!this.isBlocked(html)) {
+  htmlCache.set(url, {
+    data: html,
+    time: Date.now()
+  });
+}
 
         if (
           htmlCache.size > 300
@@ -468,6 +437,10 @@ class FreePornVideosProvider extends Provider {
 
         return html;
       } catch (error) {
+if (error.response?.status === 403) {
+  sessionStore.cookies = '';
+  sessionStore.created = 0;
+}
         logger.error(
           {
             url,
