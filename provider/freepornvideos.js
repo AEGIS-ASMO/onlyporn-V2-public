@@ -1,3 +1,6 @@
+const {
+  jar
+} = require('./provider');
 const axios = require('axios');
 const { load } = require('cheerio');
 const logger = require('../logger');
@@ -144,8 +147,7 @@ class FreePornVideosProvider extends Provider {
       'sec-ch-ua-platform':
         '"Windows"',
 
-      Cookie:
-        sessionStore.cookies
+      
     };
   }
 
@@ -273,8 +275,14 @@ if (solution.userAgent) {
           );
         }
 
-        sessionStore.cookies =
-          cookieString;
+        await jar.removeAllCookies();
+
+for (const cookie of cookies) {
+  await jar.setCookie(
+    `${cookie.name}=${cookie.value}`,
+    this.baseUrl
+  );
+}
 
         sessionStore.created =
           Date.now();
