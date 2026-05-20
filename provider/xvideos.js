@@ -276,8 +276,15 @@ const videoMatch =
   html.match(REGEX.videoHigh) ||
   html.match(REGEX.videoLow);
 
+let videoPageUrl = videoMatch ? videoMatch[1] : null;
 
-const videoPageUrl = videoMatch ? videoMatch[1] : null;  
+// 🔥 FORCE CDN77 INSTEAD OF GCORE
+if (videoPageUrl) {
+  videoPageUrl = videoPageUrl.replace(
+    'hls-gcore.xvideos-cdn.com',
+    'hls-cdn77.xvideos-cdn.com'
+  );
+}  
   
 const isBroken =
   !videoPageUrl &&
