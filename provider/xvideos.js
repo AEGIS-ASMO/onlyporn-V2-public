@@ -436,7 +436,7 @@ let background = resolvePoster(
           name: `XVideos ${resolution}`,
           quality: resolution,
           behaviorHints: {
-            notWebReady: false, 
+            notWebReady: true, 
             proxyHeaders: {
               request: {
                 "Referer": id,
