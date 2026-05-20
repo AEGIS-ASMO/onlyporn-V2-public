@@ -433,22 +433,24 @@ logger.debug({
 }, 'FINAL STREAM');
 
   return {
-    ...s,
-    url: finalUrl,
-    name: `XVideos ${resolution}`,
-    quality: resolution,
+  ...s,
+  url: finalUrl,
+  name: `XVideos ${resolution}`,
+  quality: resolution,
 
-    behaviorHints: {
-      proxyHeaders: {
-        request: {
-          Referer: id,
-          Origin: 'https://www.xvideos.com',
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/137 Safari/537.36'
-        }
+  behaviorHints: {
+    notWebReady: true,
+
+    proxyHeaders: {
+      request: {
+        Referer: id,
+        Origin: 'https://www.xvideos.com',
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/137 Safari/537.36'
       }
     }
-  };
+  }
+};
 });    
   
   // ✅ SORT PROPERLY    
