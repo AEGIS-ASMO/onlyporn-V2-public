@@ -277,15 +277,7 @@ const videoMatch =
   html.match(REGEX.videoLow);
 
 let videoPageUrl = videoMatch ? videoMatch[1] : null;
-
-// 🔥 FORCE CDN77 INSTEAD OF GCORE
-if (videoPageUrl) {
-  videoPageUrl = videoPageUrl.replace(
-    'hls-gcore.xvideos-cdn.com',
-    'hls-cdn77.xvideos-cdn.com'
-  );
-}  
-  
+ 
 const isBroken =
   !videoPageUrl &&
   !jsonContentUrl &&
@@ -439,21 +431,27 @@ logger.debug({
   }
 }, 'FINAL STREAM');
 
-  return {
+  /* ========================================================
+   🔥 FIXED STREAM MAPPING BLOCK (Inside processStreams)
+======================================================== */
+return {
   ...s,
   url: finalUrl,
   name: `XVideos ${resolution}`,
   quality: resolution,
 
   behaviorHints: {
-    notWebReady: true,
+    // Changing this to false keeps playback inside the primary Stremio 
+    // web engine interface, ensuring proxyHeaders are explicitly injected.
+    notWebReady: false, 
 
     proxyHeaders: {
       request: {
-        Referer: id,
-        Origin: 'https://www.xvideos.com',
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/137 Safari/537.36'
+        "Referer": id,
+        "Origin": "https://www.xvideos.com",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36",
+        "Accept": "*/*",
+        "Accept-Language": "en-US,en;q=0.9"
       }
     }
   }
