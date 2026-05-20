@@ -402,61 +402,54 @@ let background = resolvePoster(
     /* =========================    
        🔥 FIX LOW QUALITY ISSUE    
     ========================= */    
-    if (streamsResponse?.streams?.length) {    
-  
-  streamsResponse.streams = streamsResponse.streams.map(s => {
+        if (streamsResponse?.streams?.length) {    
 
-  const match = s.url?.match(/(\d{3,4})p/);
+      streamsResponse.streams = streamsResponse.streams.map(s => {
 
-  const resolution =
-    s.resolution ||
-    (match ? match[1] + 'p' : null) ||
-    'unknown';
+        const match = s.url?.match(/(\d{3,4})p/);
+        const resolution = s.resolution || (match ? match[1] + 'p' : null) || 'unknown';
 
-  let finalUrl = s.url;
+        let finalUrl = s.url;
 
-  if (!s.url.startsWith('http') && metaData.videoPageUrl) {
-    const base = metaData.videoPageUrl.substring(
-      0,
-      metaData.videoPageUrl.lastIndexOf('/') + 1
-    );
+        if (!s.url.startsWith('http') && metaData.videoPageUrl) {
+          // 🔥 Use the URL object to safely separate the path from the auth tokens
+          const parsedUrl = new URL(metaData.videoPageUrl);
+          
+          // Get everything up to the last slash (e.g., https://cdn.../video_path/)
+          const basePath = parsedUrl.origin + parsedUrl.pathname.substring(
+            0, 
+            parsedUrl.pathname.lastIndexOf('/') + 1
+          );
 
-    finalUrl = base + s.url;
-  }
+          // Rebuild: Base Path + Quality Playlist + Original Auth Tokens
+          finalUrl = basePath + s.url + parsedUrl.search;
+        }
 
-logger.debug({
-  finalUrl,
-  headers: {
-    Referer: id
-  }
-}, 'FINAL STREAM');
+        logger.debug({
+          finalUrl,
+          headers: { Referer: id }
+        }, 'FINAL STREAM');
 
-  /* ========================================================
-   🔥 FIXED STREAM MAPPING BLOCK (Inside processStreams)
-======================================================== */
-return {
-  ...s,
-  url: finalUrl,
-  name: `XVideos ${resolution}`,
-  quality: resolution,
-
-  behaviorHints: {
-    // Changing this to false keeps playback inside the primary Stremio 
-    // web engine interface, ensuring proxyHeaders are explicitly injected.
-    notWebReady: false, 
-
-    proxyHeaders: {
-      request: {
-        "Referer": id,
-        "Origin": "https://www.xvideos.com",
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36",
-        "Accept": "*/*",
-        "Accept-Language": "en-US,en;q=0.9"
-      }
-    }
-  }
-};
-});    
+        return {
+          ...s,
+          url: finalUrl,
+          name: `XVideos ${resolution}`,
+          quality: resolution,
+          behaviorHints: {
+            notWebReady: false, 
+            proxyHeaders: {
+              request: {
+                "Referer": id,
+                "Origin": "https://www.xvideos.com",
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36",
+                "Accept": "*/*",
+                "Accept-Language": "en-US,en;q=0.9"
+              }
+            }
+          }
+        };
+      });    
+    
   
   // ✅ SORT PROPERLY    
   streamsResponse.streams.sort((a, b) => {    
