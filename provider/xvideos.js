@@ -378,50 +378,72 @@ let background = resolvePoster(
   };  
 }    
   
-  async processStreams({ id }) {
+    async processStreams({ id }) {
 
-  let cached = metaCache.get(id);
-  let metaData;
+    let cached = metaCache.get(id);
+    let metaData;
 
-  if (cached && (Date.now() - cached.time < META_TTL)) {
-    metaData = cached.data;
-  } else {
-    const html = await this.fetchHtml(id);
-    metaData = this.parseVideoPage({ id, html });
+    if (cached && (Date.now() - cached.time < META_TTL)) {
+      metaData = cached.data;
+    } else {
+      const html = await this.fetchHtml(id);
+      metaData = this.parseVideoPage({ id, html });
 
-    metaCache.set(id, {
-      data: metaData,
-      time: Date.now()
-    });
-  }
+      metaCache.set(id, {
+        data: metaData,
+        time: Date.now()
+      });
+    }
 
-  logger.debug({ videoPageUrl: metaData.videoPageUrl }, 'XVideos stream source');
+    logger.debug({ videoPageUrl: metaData.videoPageUrl }, 'XVideos stream source');
 
-  let streamsResponse = await super.getStreams(metaData);    
-  
+    if (!metaData.videoPageUrl) {
+      return { streams: [] };
+    }
+
+    /* ==========================================================
+       🔥 BYPASS SUPER.GETSTREAMS TO FORCE THE CORRECT REFERER
+       ========================================================== */
+    let streams = [];
+    try {
+      // Fetch the master playlist manually with the absolute video page URL as Referer
+      const playlistContent = await client.get(metaData.videoPageUrl, {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36",
+          "Accept": "*/*",
+          "Referer": id, // 🌟 CRITICAL: Use the exact absolute video page URL
+          "Origin": "https://www.xvideos.com"
+        },
+        timeout: 10000
+      }).then(res => res.data);
+
+      if (playlistContent && playlistContent.includes("#EXTM3U")) {
+        // Use the base class built-in parser to read resolutions
+        streams = this.parseM3u8(playlistContent);
+      }
+    } catch (err) {
+      logger.error({ err: err.message }, 'Failed downloading master m3u8 playlist from CDN');
+      return { streams: [] };
+    }
+
     /* =========================    
-       🔥 FIX LOW QUALITY ISSUE    
+       🔥 PROCESS AND REBUILD THE STREAM URLS
     ========================= */    
-        if (streamsResponse?.streams?.length) {    
+    if (streams.length) {    
 
-      streamsResponse.streams = streamsResponse.streams.map(s => {
-
+      streams = streams.map(s => {
         const match = s.url?.match(/(\d{3,4})p/);
         const resolution = s.resolution || (match ? match[1] + 'p' : null) || 'unknown';
 
         let finalUrl = s.url;
 
+        // Reconstruct paths for relative variant play-lists
         if (!s.url.startsWith('http') && metaData.videoPageUrl) {
-          // 🔥 Use the URL object to safely separate the path from the auth tokens
           const parsedUrl = new URL(metaData.videoPageUrl);
-          
-          // Get everything up to the last slash (e.g., https://cdn.../video_path/)
           const basePath = parsedUrl.origin + parsedUrl.pathname.substring(
             0, 
             parsedUrl.pathname.lastIndexOf('/') + 1
           );
-
-          // Rebuild: Base Path + Quality Playlist + Original Auth Tokens
           finalUrl = basePath + s.url + parsedUrl.search;
         }
 
@@ -436,10 +458,10 @@ let background = resolvePoster(
           name: `XVideos ${resolution}`,
           quality: resolution,
           behaviorHints: {
-            notWebReady: true, 
+            notWebReady: true, // 🌟 CRITICAL: Keep true so Stremio proxies the segments
             proxyHeaders: {
               request: {
-                "Referer": id,
+                "Referer": id, // 🌟 Absolute video page URL sent to segment proxy
                 "Origin": "https://www.xvideos.com",
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36",
                 "Accept": "*/*",
@@ -449,39 +471,22 @@ let background = resolvePoster(
           }
         };
       });    
+
+      // Sort resolutions descending
+      streams.sort((a, b) => {    
+        const getNum = (r) => parseInt(r) || 0;    
+        return getNum(b.quality) - getNum(a.quality);    
+      });    
+
+      return { streams };    
+    }    
+
+    return { streams: [] };    
+  }
     
   
-  // ✅ SORT PROPERLY    
-  streamsResponse.streams.sort((a, b) => {    
-    const getNum = (r) => parseInt(r) || 0;    
-    return getNum(b.quality) - getNum(a.quality);    
-  });    
-  
-  return streamsResponse;    
-}    
-  
         
-    let streams = [];    
-  
-    try {    
-      const json = JSON.parse(    
-        $('script[type="application/ld+json"]').first().text()    
-      );    
-  
-      if (json && json.contentUrl) {    
-        streams.push({    
-          type: 'movie',    
-          url: json.contentUrl,    
-          name: 'Onlyporn'    
-        });    
-      }    
-  
-    } catch (e) {    
-      logger.warn('ld+json parse failed');    
-    }    
-  
-    return { streams };    
-  }    
+        
   
   transformStream(url, stream) {    
     return {    
