@@ -3,25 +3,25 @@ const logger = require('../logger');
 const { meta } = require('../model');
 const Provider = require('./provider');
 
-// 🚀 SIMPLE MEMORY CACHE
+// 🚀 HLS CACHE
 const hlsCache = new Map();
-const CACHE_TTL = 1000 * 60 * 10; // 10 minutes
+const CACHE_TTL = 1000 * 60 * 10; // 10 mins
 
-// 🚀 HTML CACHE (NEW)
+// 🚀 HTML CACHE (catalog pages only)
 const htmlCache = new Map();
-const HTML_CACHE_TTL = 1000 * 60 * 5; // 5 minutes
+const HTML_CACHE_TTL = 1000 * 60 * 5;
 
-// 🚀 LAST GOOD CATALOG CACHE (NEW)
+// 🚀 LAST GOOD CATALOG CACHE
 const catalogCache = new Map();
 
-// 🚀 PREVENT DUPLICATE FETCHES (NEW)
+// 🚀 PREVENT DUPLICATE FETCHES
 const inFlight = new Map();
 
 const pathMappings = {
-  'trending': '/trending_videos/',
-  'new': '/new_videos/',
-  'popular': '/most_popular/',
-  'upcoming': '/upcoming/',
+  trending: '/trending_videos/',
+  new: '/new_videos/',
+  popular: '/most_popular/',
+  upcoming: '/upcoming/',
 };
 
 class SpankbangProvider extends Provider {
@@ -42,16 +42,27 @@ class SpankbangProvider extends Provider {
     return `${this.baseUrl}/s/${encodeURIComponent(keyword)}/`;
   }
 
-  // 🚀 STABLE FETCH WITH CACHE
+  // =========================================================
+  // 🚀 STABLE FETCH
+  // =========================================================
+
   async fetchHtml(url) {
+
     logger.info({ url }, 'fetching url');
 
-    // ✅ RETURN CACHED HTML
-    const cached = htmlCache.get(url);
+    const isVideoPage =
+      /\/video\//.test(url) ||
+      /\/[a-z0-9]+\/video\//i.test(url);
 
-    if (cached && Date.now() - cached.time < HTML_CACHE_TTL) {
-      console.log('⚡ HTML CACHE HIT');
-      return cached.html;
+    // ✅ ONLY CACHE CATALOG PAGES
+    if (!isVideoPage) {
+
+      const cached = htmlCache.get(url);
+
+      if (cached && Date.now() - cached.time < HTML_CACHE_TTL) {
+        console.log('⚡ HTML CACHE HIT');
+        return cached.html;
+      }
     }
 
     // ✅ PREVENT DUPLICATE REQUESTS
@@ -61,47 +72,88 @@ class SpankbangProvider extends Provider {
     }
 
     const request = (async () => {
+
       try {
+
         const response = await fetch(url, {
           headers: {
             'accept':
               'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+
             'accept-language': 'en-US,en;q=0.9',
+
             'cache-control': 'no-cache',
+
             'pragma': 'no-cache',
+
             'upgrade-insecure-requests': '1',
+
             'referer': 'https://spankbang.com/',
+
             'origin': 'https://spankbang.com',
+
             'cookie': 'sb=1; age_verified=1; hasVisited=1;',
+
             'sec-fetch-site': 'same-origin',
+
             'sec-fetch-mode': 'navigate',
+
             'sec-fetch-user': '?1',
+
             'sec-fetch-dest': 'document',
+
             'user-agent':
               'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36',
           }
         });
 
-        // ✅ DON'T BREAK OLD WORKING LOGIC
-        const html = await response.text();
+        if (!response.ok) {
+          console.log(`❌ HTTP ERROR ${response.status}`);
 
-        // 🚫 CLOUDFARE DETECT
-        if (
-          html.includes('cf-chl') ||
-          html.includes('Just a moment') ||
-          html.includes('Cloudflare')
-        ) {
-          console.log('🚫 CLOUDFLARE BLOCK');
+          // ✅ fallback cached catalog pages
+          if (!isVideoPage && htmlCache.has(url)) {
+            console.log('⚡ USING STALE HTML CACHE');
+
+            return htmlCache.get(url).html;
+          }
+
+          return '';
         }
 
-        // ✅ ONLY CACHE VALID HTML
-        if (html && html.length > 1000) {
+        const html = await response.text();
+
+        const blocked =
+          html.includes('cf-chl') ||
+          html.includes('Just a moment') ||
+          html.includes('Cloudflare');
+
+        if (blocked) {
+
+          console.log('🚫 CLOUDFLARE BLOCK');
+
+          // ✅ use stale cache for catalogs
+          if (!isVideoPage && htmlCache.has(url)) {
+            console.log('⚡ USING STALE HTML CACHE');
+
+            return htmlCache.get(url).html;
+          }
+
+          return '';
+        }
+
+        // ✅ ONLY CACHE GOOD CATALOG HTML
+        if (
+          !isVideoPage &&
+          html &&
+          html.length > 1000
+        ) {
+
           htmlCache.set(url, {
             html,
             time: Date.now()
           });
 
-          // ✅ LIMIT CACHE SIZE
+          // memory cleanup
           if (htmlCache.size > 100) {
             const firstKey = htmlCache.keys().next().value;
             htmlCache.delete(firstKey);
@@ -111,11 +163,23 @@ class SpankbangProvider extends Provider {
         return html;
 
       } catch (error) {
+
         logger.error(error);
+
+        // ✅ fallback cached catalog
+        if (!isVideoPage && htmlCache.has(url)) {
+          console.log('⚡ USING STALE HTML CACHE');
+
+          return htmlCache.get(url).html;
+        }
+
         return '';
+
       } finally {
+
         inFlight.delete(url);
       }
+
     })();
 
     inFlight.set(url, request);
@@ -123,7 +187,12 @@ class SpankbangProvider extends Provider {
     return request;
   }
 
+  // =========================================================
+  // 🚀 GENRES
+  // =========================================================
+
   handleGenre({ extra }) {
+
     const { genre } = extra;
 
     if (!genre) return this.getInitialUrl();
@@ -132,14 +201,16 @@ class SpankbangProvider extends Provider {
     let order = '';
     let is4k = false;
 
-    // ✅ Extract parts safely
     if (genre.includes('(')) {
+
       const [base, inside] = genre.split('(');
+
       keyword = base.trim();
 
       const parts = inside.replace(')', '').split(' ');
 
       parts.forEach(p => {
+
         const val = p.toLowerCase();
 
         if (val === '4k') is4k = true;
@@ -147,6 +218,7 @@ class SpankbangProvider extends Provider {
       });
 
     } else {
+
       keyword = genre.trim();
     }
 
@@ -156,16 +228,23 @@ class SpankbangProvider extends Provider {
 
     const isBaseCategory = pathMappings[keyword];
 
-    // =========================
-    // ✅ CASE 1: BASE CATEGORY
-    // =========================
+    // =====================================================
+    // BASE CATEGORY
+    // =====================================================
+
     if (isBaseCategory) {
+
       url = this.baseUrl + pathMappings[keyword];
 
       const u = new URL(url);
 
       if (keyword !== 'upcoming') {
-        if (order && order !== 'trending' && order !== 'featured') {
+
+        if (
+          order &&
+          order !== 'trending' &&
+          order !== 'featured'
+        ) {
           u.searchParams.set('o', order);
         }
       }
@@ -177,13 +256,16 @@ class SpankbangProvider extends Provider {
       url = u.toString();
     }
 
-    // =========================
-    // ✅ CASE 2: PURE 4K
-    // =========================
+    // =====================================================
+    // PURE 4K
+    // =====================================================
+
     else if (keyword === '4k') {
+
       url = this.baseUrl + pathMappings.trending;
 
       const u = new URL(url);
+
       u.searchParams.set('q', 'uhd');
 
       if (order && order !== 'trending') {
@@ -193,10 +275,12 @@ class SpankbangProvider extends Provider {
       url = u.toString();
     }
 
-    // =========================
-    // ✅ CASE 3: SEARCH
-    // =========================
+    // =====================================================
+    // SEARCH
+    // =====================================================
+
     else {
+
       url = `${this.baseUrl}/s/${encodeURIComponent(keyword)}/`;
 
       const u = new URL(url);
@@ -217,14 +301,18 @@ class SpankbangProvider extends Provider {
     return url;
   }
 
+  // =========================================================
+  // 🚀 PAGINATION
+  // =========================================================
+
   handlePagination(url, { extra: { skip } }) {
+
     const page = this.page(skip);
 
     if (!page) return url;
 
     const u = new URL(url);
 
-    // SpankBang uses /{page}/ AFTER path, BEFORE query
     let base = u.origin + u.pathname.replace(/\/$/, '');
 
     let final = `${base}/${page}/`;
@@ -236,16 +324,23 @@ class SpankbangProvider extends Provider {
     return final;
   }
 
+  // =========================================================
+  // 🚀 CATALOG PARSER
+  // =========================================================
+
   getCatalogMetas(html, currentUrl) {
 
-    // 🚀 USE LAST GOOD CATALOG IF PAGE FAILS
+    // ✅ fallback catalog
     if (!html || html.length < 1000) {
+
       console.log('❌ INVALID HTML');
 
       const cachedCatalog = catalogCache.get(currentUrl);
 
       if (cachedCatalog) {
+
         console.log('⚡ USING CACHED CATALOG');
+
         return cachedCatalog;
       }
 
@@ -253,9 +348,12 @@ class SpankbangProvider extends Provider {
     }
 
     const metadataList = [];
+
     const $ = load(html);
 
-    const items = $('a.thumb, a.video-item, .video-item a, a[href*="/video"]');
+    const items = $(
+      'a.thumb, a.video-item, .video-item a, a[href*="/video"]'
+    );
 
     const seen = new Set();
 
@@ -267,10 +365,13 @@ class SpankbangProvider extends Provider {
 
       if (!link) return;
 
-      // 🔥 Skip repeated trending videos
-      if (index < 8 && currentUrl.includes('trending')) return;
+      // 🚫 skip repeated pinned videos
+      if (
+        index < 8 &&
+        currentUrl.includes('trending')
+      ) return;
 
-      // 🔥 Local dedupe
+      // 🚫 local dedupe
       if (seen.has(link)) return;
 
       seen.add(link);
@@ -284,6 +385,7 @@ class SpankbangProvider extends Provider {
         img.attr('data-preview');
 
       if (poster) {
+
         poster = poster
           .replace('/small/', '/large/')
           .replace('/medium/', '/large/')
@@ -300,29 +402,31 @@ class SpankbangProvider extends Provider {
         $e.find('.n').text() ||
         $e.text().trim();
 
-      if (!link || !title) return;
+      if (!title || !link) return;
 
       const videoPageUrl = this.baseUrl + link;
 
-      const is4kCategory = currentUrl.includes('q=uhd');
+      const is4kCategory =
+        currentUrl.includes('q=uhd');
 
-      // 🚫 Strict 4K filter
+      // 🚫 strict 4k filter
       if (is4kCategory) {
 
         const text = $e.text().toLowerCase();
-        const titleCheck = (title || '').toLowerCase();
+
+        const titleCheck =
+          (title || '').toLowerCase();
 
         const looks4k =
           /4k|2160/.test(text) ||
           /4k|2160/.test(titleCheck) ||
           /uhd/.test(text);
 
-        if (!looks4k) {
-          return;
-        }
+        if (!looks4k) return;
       }
 
-      const uniqueId = `${currentUrl}::${link}::${index}`;
+      const uniqueId =
+        `${currentUrl}::${link}::${index}`;
 
       metadataList.push(
         new meta.MetaPreview(
@@ -341,33 +445,47 @@ class SpankbangProvider extends Provider {
 
     // ✅ SAVE GOOD CATALOG
     if (metadataList.length > 0) {
+
       catalogCache.set(currentUrl, metadataList);
 
-      // ✅ LIMIT CACHE SIZE
       if (catalogCache.size > 50) {
-        const firstKey = catalogCache.keys().next().value;
+        const firstKey =
+          catalogCache.keys().next().value;
+
         catalogCache.delete(firstKey);
       }
     }
 
-    logger.debug({ count: metadataList.length }, 'catalog items parsed');
+    logger.debug(
+      { count: metadataList.length },
+      'catalog items parsed'
+    );
 
     return metadataList;
   }
 
+  // =========================================================
+  // 🚀 METADATA
+  // =========================================================
+
   async getMetadata(args) {
+
     logger.debug({ args }, 'getMetadata');
 
     const { id, extra } = args;
 
     const parts = id.split('::');
+
     const link = parts[1];
 
-    const cleanLink = link.split('/').slice(0, 3).join('/');
+    const cleanLink =
+      link.split('/').slice(0, 3).join('/');
 
-    const videoPageUrl = this.baseUrl + cleanLink + '/';
+    const videoPageUrl =
+      this.baseUrl + cleanLink + '/';
 
     return this.fetchHtml(videoPageUrl)
+
       .then(html =>
         this.parseVideoPage({
           id: videoPageUrl,
@@ -375,35 +493,62 @@ class SpankbangProvider extends Provider {
           is4kCategory: extra?.is4kCategory
         })
       )
+
       .catch((error) => {
-        logger.error({ error, args }, 'getMetadata error');
+
+        logger.error(
+          { error, args },
+          'getMetadata error'
+        );
+
         throw error;
       });
   }
 
+  // =========================================================
+  // 🚀 VIDEO PAGE PARSER
+  // =========================================================
+
   async parseVideoPage({ html, is4kCategory }) {
+
+    if (!html || html.length < 1000) {
+      console.log('❌ INVALID VIDEO HTML');
+      return {};
+    }
 
     const $ = load(html);
 
-    const url = $('meta[property="og:url"]').attr('content');
-    const title = $('meta[property="og:title"]').attr('content');
-    const poster = $('meta[property="og:image"]').attr('content');
+    const url =
+      $('meta[property="og:url"]').attr('content');
+
+    const title =
+      $('meta[property="og:title"]').attr('content');
+
+    const poster =
+      $('meta[property="og:image"]').attr('content');
 
     const description =
-      $('meta[property="og:description"]').attr('content') || title;
+      $('meta[property="og:description"]').attr('content') ||
+      title;
 
     const scripts = $('script')
       .toArray()
       .map(el => el.children?.[0]?.data || '')
       .join('\n');
 
-    const regex = /stream_data\s*=\s*(\{[^;]+\})/;
+    const regex =
+      /stream_data\s*=\s*(\{[^;]+\})/;
 
     const match = scripts.match(regex);
 
     let streams = [];
 
+    // =====================================================
+    // STREAM DATA
+    // =====================================================
+
     if (match) {
+
       try {
 
         console.log('⚡ Using stream_data');
@@ -411,19 +556,28 @@ class SpankbangProvider extends Provider {
         let jsonString = match[1];
 
         jsonString = jsonString
-          .replace(/([{,])\s*([a-zA-Z0-9_]+)\s*:/g, '$1"$2":')
+          .replace(
+            /([{,])\s*([a-zA-Z0-9_]+)\s*:/g,
+            '$1"$2":'
+          )
           .replace(/'/g, '"');
 
-        const streamsData = JSON.parse(jsonString);
+        const streamsData =
+          JSON.parse(jsonString);
 
-        streams = Object.entries(streamsData).map(([quality, url]) => ({
-          name: quality,
-          url,
-          type: Provider.TYPE,
-        }));
+        streams = Object.entries(streamsData)
+          .map(([quality, url]) => ({
+            name: quality,
+            url,
+            type: Provider.TYPE,
+          }));
 
       } catch (e) {
-        console.log('❌ stream_data parse failed', e);
+
+        console.log(
+          '❌ stream_data parse failed',
+          e
+        );
       }
     }
 
@@ -431,32 +585,49 @@ class SpankbangProvider extends Provider {
 
       console.log('✅ stream_data success');
 
-      // ✅ STRICT 4K FILTER
       if (is4kCategory) {
 
         const has4k = streams.some(s =>
-          /2160|4k/i.test(s.name) || /2160|4k/i.test(s.url)
+          /2160|4k/i.test(s.name) ||
+          /2160|4k/i.test(s.url)
         );
 
         if (!has4k) {
-          console.log('🚫 Skipping non-4K video (stream_data)');
+          console.log(
+            '🚫 Skipping non-4K video'
+          );
+
           return {};
         }
       }
 
-      return new meta.MetaResponse(url, 'movie', title, {
-        streams,
-        poster,
-        background: poster,
-        description,
-        posterShape: 'landscape'
-      });
+      return new meta.MetaResponse(
+        url,
+        'movie',
+        title,
+        {
+          streams,
+          poster,
+          background: poster,
+          description,
+          posterShape: 'landscape'
+        }
+      );
     }
 
-    const m3u8Match = scripts.match(/https?:\/\/[^"' ]+\.m3u8[^"' ]*/);
+    // =====================================================
+    // FALLBACK M3U8
+    // =====================================================
+
+    const m3u8Match =
+      scripts.match(
+        /https?:\/\/[^"' ]+\.m3u8[^"' ]*/
+      );
 
     if (!m3u8Match) {
+
       console.log('❌ No m3u8 found');
+
       return {};
     }
 
@@ -467,40 +638,56 @@ class SpankbangProvider extends Provider {
 
       const cached = hlsCache.get(masterUrl);
 
-      if (Date.now() - cached.time < CACHE_TTL) {
+      if (
+        Date.now() - cached.time <
+        CACHE_TTL
+      ) {
 
         console.log('⚡ CACHE HIT');
 
-        return new meta.MetaResponse(url, 'movie', title, {
-          streams: cached.streams,
-          poster,
-          background: poster,
-          description,
-          posterShape: 'landscape'
-        });
+        return new meta.MetaResponse(
+          url,
+          'movie',
+          title,
+          {
+            streams: cached.streams,
+            poster,
+            background: poster,
+            description,
+            posterShape: 'landscape'
+          }
+        );
       }
     }
 
     console.log('🌐 HLS parsing started');
 
-    const has4k = masterUrl.includes(',4k,');
+    const has4k =
+      masterUrl.includes(',4k,');
 
     let forced4kStream = null;
     let forced4kUrl;
 
     if (!has4k) {
 
-      const idMatch = masterUrl.match(/\/(\d+)-/);
+      const idMatch =
+        masterUrl.match(/\/(\d+)-/);
 
       if (idMatch) {
 
         const videoId = idMatch[1];
 
-        const base = masterUrl.split('/hls/')[0] + '/hls/';
+        const base =
+          masterUrl.split('/hls/')[0] +
+          '/hls/';
 
-        const pathParts = masterUrl.split('/hls/')[1].split('/');
+        const pathParts =
+          masterUrl
+            .split('/hls/')[1]
+            .split('/');
 
-        const folderPath = pathParts.slice(0, 2).join('/');
+        const folderPath =
+          pathParts.slice(0, 2).join('/');
 
         forced4kUrl =
           `${base}${folderPath}/${videoId}-4k.mp4/index-v1-a1.m3u8`;
@@ -512,20 +699,24 @@ class SpankbangProvider extends Provider {
       const headers = {
         referer: 'https://spankbang.com/',
         origin: 'https://spankbang.com',
-        'cookie': 'sb=1; age_verified=1;',
+        cookie: 'sb=1; age_verified=1;',
         'user-agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36',
       };
 
-      const [playlistRes, fourkRes] = await Promise.all([
-        fetch(masterUrl, { headers }),
-        forced4kUrl
-          ? fetch(forced4kUrl, {
-              method: 'HEAD',
-              headers
-            }).catch(() => null)
-          : Promise.resolve(null),
-      ]);
+      const [playlistRes, fourkRes] =
+        await Promise.all([
+
+          fetch(masterUrl, { headers }),
+
+          forced4kUrl
+            ? fetch(forced4kUrl, {
+                method: 'HEAD',
+                headers
+              }).catch(() => null)
+
+            : Promise.resolve(null),
+        ]);
 
       console.log('📡 Playlist fetched');
 
@@ -541,7 +732,8 @@ class SpankbangProvider extends Provider {
         };
       }
 
-      const text = await playlistRes.text();
+      const text =
+        await playlistRes.text();
 
       const lines = text.split('\n');
 
@@ -553,24 +745,39 @@ class SpankbangProvider extends Provider {
 
         const line = lines[i];
 
-        if (line.includes('#EXT-X-STREAM-INF')) {
+        if (
+          line.includes('#EXT-X-STREAM-INF')
+        ) {
 
-          const height =
-            parseInt(line.match(/RESOLUTION=\d+x(\d+)/)?.[1] || 0);
+          const height = parseInt(
+            line.match(
+              /RESOLUTION=\d+x(\d+)/
+            )?.[1] || 0
+          );
 
-          const bitrate =
-            parseInt(line.match(/BANDWIDTH=(\d+)/)?.[1] || 0);
+          const bitrate = parseInt(
+            line.match(
+              /BANDWIDTH=(\d+)/
+            )?.[1] || 0
+          );
 
           const nextLine = lines[i + 1];
 
           if (!nextLine) continue;
 
-          const streamUrl = new URL(nextLine, masterUrl).toString();
+          const streamUrl =
+            new URL(
+              nextLine,
+              masterUrl
+            ).toString();
 
           let realHeight = height;
 
           if (
-            (bitrate > 12000000 && height === 1080) ||
+            (
+              bitrate > 12000000 &&
+              height === 1080
+            ) ||
             /4k|2160/i.test(streamUrl)
           ) {
             realHeight = 2160;
@@ -587,10 +794,15 @@ class SpankbangProvider extends Provider {
       }
 
       variants.sort(
-        (a, b) => b.height - a.height || b.bitrate - a.bitrate
+        (a, b) =>
+          b.height - a.height ||
+          b.bitrate - a.bitrate
       );
 
-      streams = variants.map(({ height, bitrate, ...rest }) => rest);
+      streams =
+        variants.map(
+          ({ height, bitrate, ...rest }) => rest
+        );
 
       if (forced4kStream) {
         streams.unshift(forced4kStream);
@@ -604,34 +816,52 @@ class SpankbangProvider extends Provider {
       console.log('✅ STREAMS READY');
 
     } catch (err) {
-      console.log('❌ HLS parsing failed', err);
+
+      console.log(
+        '❌ HLS parsing failed',
+        err
+      );
     }
 
     if (!streams.length) {
-      console.log('❌ No streams found after parsing');
+
+      console.log(
+        '❌ No streams found after parsing'
+      );
+
       return {};
     }
 
-    // ✅ STRICT 4K FILTER
+    // ✅ strict 4k filter
     if (is4kCategory) {
 
       const has4k = streams.some(s =>
-        /2160|4k/i.test(s.name) || /2160|4k/i.test(s.url)
+        /2160|4k/i.test(s.name) ||
+        /2160|4k/i.test(s.url)
       );
 
       if (!has4k) {
-        console.log('🚫 Skipping non-4K video');
+
+        console.log(
+          '🚫 Skipping non-4K video'
+        );
+
         return {};
       }
     }
 
-    return new meta.MetaResponse(url, 'movie', title, {
-      streams,
-      poster,
-      background: poster,
-      description,
-      posterShape: 'landscape'
-    });
+    return new meta.MetaResponse(
+      url,
+      'movie',
+      title,
+      {
+        streams,
+        poster,
+        background: poster,
+        description,
+        posterShape: 'landscape'
+      }
+    );
   }
 }
 
