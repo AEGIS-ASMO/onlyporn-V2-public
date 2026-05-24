@@ -87,7 +87,7 @@ class FreePornVideosProvider extends Provider {
     return url;    
   }    
 
-  async fetchHtml(url) {    
+    async fetchHtml(url) {    
     const cached = htmlCache.get(url);    
 
     if (cached && Date.now() - cached.time < HTML_TTL) {    
@@ -105,7 +105,6 @@ class FreePornVideosProvider extends Provider {
         let html;    
         let loopLimit = 0;
 
-        // Keep trying until we successfully grab a session or get a result
         while (!html && loopLimit < 2) {
           loopLimit++;
 
@@ -115,7 +114,7 @@ class FreePornVideosProvider extends Provider {
             Date.now() - sessionStore.created < SESSION_TTL;    
 
           //    
-          // 1. TRY DIRECT REQUEST USING SAVED SESSION    
+          // 1. TRY DIRECT REQUEST USING SAVED ALIGNED SESSION    
           //    
           if (hasSession) {    
             try {    
@@ -125,14 +124,23 @@ class FreePornVideosProvider extends Provider {
                 headers: {    
                   'User-Agent': sessionStore.userAgent,    
                   'Cookie': sessionStore.cookies,    
-                  'Referer': this.baseUrl,    
+                  'Referer': this.baseUrl + '/',    
                   'Origin': this.baseUrl,    
-                  'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',    
+                  'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',    
                   'Accept-Language': 'en-US,en;q=0.9',    
                   'Cache-Control': 'no-cache',    
-                  'Pragma': 'no-cache'    
+                  'Pragma': 'no-cache',
+                  'Sec-Ch-Ua': '"Chromium";v="142", "Not(A:Brand";v="99"',
+                  'Sec-Ch-Ua-Mobile': '?0',
+                  'Sec-Ch-Ua-Platform': '"Linux"',
+                  'Sec-Fetch-Dest': 'document',
+                  'Sec-Fetch-Mode': 'navigate',
+                  'Sec-Fetch-Site': 'none',
+                  'Sec-Fetch-User': '?1',
+                  'Upgrade-Insecure-Requests': '1'
                 },
-                timeout: 15000    
+                timeout: 12000,
+                maxRedirects: 5
               });    
 
               const testHtml = directRes.data;
@@ -150,7 +158,7 @@ class FreePornVideosProvider extends Provider {
               } else {    
                 logger.info('Direct session request succeeded');    
                 html = testHtml;
-                break; // Break the verification loop
+                break; 
               }    
             } catch (err) {    
               logger.warn({ error: err.message }, 'Direct session request failed');    
@@ -160,24 +168,21 @@ class FreePornVideosProvider extends Provider {
           }    
 
           //    
-          // 2. FALLBACK TO FLARESOLVERR WITH CONCURRENCY LOCK MECHANISM
+          // 2. FALLBACK TO FLARESOLVERR WITH CONCURRENCY LOCK
           //    
           if (!html) {    
             if (!process.env.FLARESOLVERR_URL) {    
               throw new Error('No FlareSolverr configured');    
             }    
 
-            // If another parallel execution path is already resolving a token, await that master promise instead
             if (flareSolverrLockPromise) {
               logger.info('Waiting on existing FlareSolverr generation lock...');
               await flareSolverrLockPromise;
-              // Once unlocked, the loop loops back up and executes step 1 with the fresh shared token
               continue; 
             }
 
             const flareUrl = `${process.env.FLARESOLVERR_URL.replace(/\/$/, '')}/v1`;    
 
-            // Instantiate structural single instantiation lock rule
             flareSolverrLockPromise = (async () => {
               logger.info({ flareSolverr: flareUrl }, 'Refreshing session using FlareSolverr');    
 
@@ -198,14 +203,17 @@ class FreePornVideosProvider extends Provider {
                 throw new Error('Invalid FlareSolverr response payload structural profile');    
               }    
 
-              // Update global contextual token references safely
-              const cookies = response.data.solution.cookies || [];    
-              sessionStore.cookies = extractCookies(cookies);    
-              sessionStore.userAgent = response.data.solution.userAgent || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
+              const cookies = response.data.solution.cookies || [];
+              
+              // 🧽 FILTER: Only keep cookies originating from the actual target site domain
+              const targetCookies = cookies.filter(c => c.domain && c.domain.includes('freepornvideos.xxx'));
+              
+              sessionStore.cookies = extractCookies(targetCookies);    
+              sessionStore.userAgent = response.data.solution.userAgent;
               sessionStore.created = Date.now();    
 
               logger.info(
-                { cookieCount: cookies.length, userAgentUsed: sessionStore.userAgent }, 
+                { cookieCount: targetCookies.length, userAgentUsed: sessionStore.userAgent }, 
                 'Global Cloudflare session refreshed successfully'
               );
 
@@ -218,7 +226,6 @@ class FreePornVideosProvider extends Provider {
             } catch (flareErr) {
               logger.error({ msg: flareErr.message }, 'FlareSolverr execution token refresh failed');
             } finally {
-              // Ensure the concurrency path is cleared regardless of completion outcome
               flareSolverrLockPromise = null;
             }
           }
@@ -228,13 +235,12 @@ class FreePornVideosProvider extends Provider {
           throw new Error('Invalid or blocked HTML payload');    
         }    
 
-        // Cache the parsed HTML
         htmlCache.set(url, {    
           data: html,    
           time: Date.now()    
         });    
 
-        if (htmlCache.size > 300) {    
+        if (htmlCache.size > 300) {
           const firstKey = htmlCache.keys().next().value;    
           htmlCache.delete(firstKey);    
         }    
@@ -245,8 +251,7 @@ class FreePornVideosProvider extends Provider {
           {    
             url,    
             message: error.message,    
-            status: error.response?.status,    
-            data: error.response?.data    
+            status: error.response?.status    
           },    
           'FreePornVideos fetch failed'    
         );    
@@ -258,7 +263,8 @@ class FreePornVideosProvider extends Provider {
 
     inFlight.set(url, promise);    
     return promise;    
-  }    
+  }
+    
 
   getInitialUrl() {    
     return `${this.baseUrl}/latest-updates/`;    
