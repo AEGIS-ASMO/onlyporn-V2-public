@@ -3,19 +3,25 @@ const logger = require('../logger');
 const { meta } = require('../model');
 const Provider = require('./provider');
 
-// 🚀 SIMPLE MEMORY CACHE
+// =========================
+// 🚀 CACHES
+// =========================
 const hlsCache = new Map();
-const CACHE_TTL = 1000 * 60 * 10; // 10 minutes
+const CACHE_TTL = 1000 * 60 * 10;
+
+const htmlCache = new Map();
+const HTML_TTL = 1000 * 60 * 5;
+
+const inFlight = new Map();
 
 const pathMappings = {
-  'trending': '/trending_videos/',
-  'new': '/new_videos/',
-  'popular': '/most_popular/',
-  'upcoming': '/upcoming/',
+  trending: '/trending_videos/',
+  new: '/new_videos/',
+  popular: '/most_popular/',
+  upcoming: '/upcoming/',
 };
 
 class SpankbangProvider extends Provider {
-
   constructor() {
     super('https://spankbang.com', 'spankbang', 80);
   }
@@ -25,268 +31,325 @@ class SpankbangProvider extends Provider {
   }
 
   getInitialUrl() {
-  return this.baseUrl + pathMappings.trending;
-}
+    return this.baseUrl + pathMappings.trending;
+  }
 
   handleSearch({ extra: { search: keyword } }) {
     return `${this.baseUrl}/s/${encodeURIComponent(keyword)}/`;
   }
 
+  // =========================
+  // 🚀 STABLE FETCH
+  // =========================
   async fetchHtml(url) {
     logger.info({ url }, 'fetching url');
 
-    try {
-      const response = await fetch(url, {
-        headers: {
-  'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
-  'accept-language': 'en-US,en;q=0.9',
-  'cache-control': 'no-cache',
-  'pragma': 'no-cache',
-  'upgrade-insecure-requests': '1',
-  'referer': 'https://spankbang.com/',
-  'origin': 'https://spankbang.com',
-  'cookie': 'sb=1; age_verified=1; hasVisited=1;',
-  'sec-fetch-site': 'same-origin',
-  'sec-fetch-mode': 'navigate',
-  'sec-fetch-user': '?1',
-  'sec-fetch-dest': 'document',
-  'user-agent':
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36',
-}
-      });
+    const cached = htmlCache.get(url);
 
-
-      const html = await response.text();
-if (html.includes('cf-chl') || html.includes('Just a moment')) {
-  console.log('🚫 CLOUDFLARE BLOCK');
-}
-
-      return html;
-    } catch (error) {
-      logger.error(error);
-      return '';
+    if (cached && Date.now() - cached.time < HTML_TTL) {
+      console.log('⚡ HTML CACHE HIT');
+      return cached.html;
     }
+
+    if (inFlight.has(url)) {
+      console.log('⚡ INFLIGHT HIT');
+      return inFlight.get(url);
+    }
+
+    const promise = (async () => {
+      try {
+        const response = await fetch(url, {
+          headers: {
+            accept:
+              'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+            'accept-language': 'en-US,en;q=0.9',
+            'upgrade-insecure-requests': '1',
+            referer: 'https://spankbang.com/',
+            origin: 'https://spankbang.com',
+            cookie: 'sb=1; age_verified=1; hasVisited=1;',
+            'sec-fetch-site': 'same-origin',
+            'sec-fetch-mode': 'navigate',
+            'sec-fetch-user': '?1',
+            'sec-fetch-dest': 'document',
+            'user-agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36',
+          },
+        });
+
+        const html = await response.text();
+
+        if (!html || html.length < 1000) {
+          console.log('❌ EMPTY HTML');
+          return '';
+        }
+
+        if (
+          html.includes('cf-chl') ||
+          html.includes('Just a moment') ||
+          html.includes('Cloudflare')
+        ) {
+          console.log('🚫 CLOUDFLARE BLOCK');
+          return '';
+        }
+
+        htmlCache.set(url, {
+          html,
+          time: Date.now(),
+        });
+
+        if (htmlCache.size > 200) {
+          const firstKey = htmlCache.keys().next().value;
+          htmlCache.delete(firstKey);
+        }
+
+        return html;
+      } catch (error) {
+        logger.error(error);
+        return '';
+      } finally {
+        inFlight.delete(url);
+      }
+    })();
+
+    inFlight.set(url, promise);
+
+    return promise;
   }
 
+  // =========================
+  // 🚀 GENRES
+  // =========================
   handleGenre({ extra }) {
-  const { genre } = extra;
+    const { genre } = extra;
 
-  if (!genre) return this.getInitialUrl();
+    if (!genre) return this.getInitialUrl();
 
-  let keyword = '';
-  let order = '';
-  let is4k = false;
+    let keyword = '';
+    let order = '';
+    let is4k = false;
 
-  // ✅ Extract parts safely
-  if (genre.includes('(')) {
-    const [base, inside] = genre.split('(');
-    keyword = base.trim();
+    if (genre.includes('(')) {
+      const [base, inside] = genre.split('(');
 
-    const parts = inside.replace(')', '').split(' ');
+      keyword = base.trim();
 
-    parts.forEach(p => {
-      const val = p.toLowerCase();
+      const parts = inside.replace(')', '').split(' ');
 
-      if (val === '4k') is4k = true;
-      else order = val;
-    });
+      parts.forEach((p) => {
+        const val = p.toLowerCase();
 
-  } else {
-    keyword = genre.trim();
-  }
-keyword = keyword.toLowerCase();
+        if (val === '4k') is4k = true;
+        else order = val;
+      });
+    } else {
+      keyword = genre.trim();
+    }
 
-  let url;
+    keyword = keyword.toLowerCase();
 
-  const isBaseCategory = pathMappings[keyword];
+    let url;
 
-  // =========================
-  // ✅ CASE 1: BASE CATEGORY
-  // =========================
-  if (isBaseCategory) {
-    url = this.baseUrl + pathMappings[keyword];
+    const isBaseCategory = pathMappings[keyword];
 
-    const u = new URL(url);
+    if (isBaseCategory) {
+      url = this.baseUrl + pathMappings[keyword];
 
-    if (keyword !== 'upcoming') {
-  if (order && order !== 'trending' && order !== 'featured') {
-    u.searchParams.set('o', order);
-  }
-}
+      const u = new URL(url);
 
-    if (is4k) {
+      if (keyword !== 'upcoming') {
+        if (order && order !== 'trending' && order !== 'featured') {
+          u.searchParams.set('o', order);
+        }
+      }
+
+      if (is4k) {
+        u.searchParams.set('q', 'uhd');
+      }
+
+      url = u.toString();
+    } else if (keyword === '4k') {
+      url = this.baseUrl + pathMappings.trending;
+
+      const u = new URL(url);
+
       u.searchParams.set('q', 'uhd');
+
+      if (order && order !== 'trending') {
+        u.searchParams.set('o', order);
+      }
+
+      url = u.toString();
+    } else {
+      url = `${this.baseUrl}/s/${encodeURIComponent(keyword)}/`;
+
+      const u = new URL(url);
+
+      if (order && order !== 'trending') {
+        u.searchParams.set('o', order);
+      }
+
+      if (is4k) {
+        u.searchParams.set('q', 'uhd');
+      }
+
+      url = u.toString();
     }
 
-    url = u.toString();
+    console.log({ finalUrl: url }, 'catalog URL');
+
+    return url;
   }
 
   // =========================
-  // ✅ CASE 2: PURE 4K (no keyword)
+  // 🚀 PAGINATION
   // =========================
-  else if (keyword === '4k') {
-    url = this.baseUrl + pathMappings.trending;
-
-    const u = new URL(url);
-    u.searchParams.set('q', 'uhd');
-
-    if (order && order !== 'trending') {
-      u.searchParams.set('o', order);
-    }
-
-    url = u.toString();
-  }
-
-  // =========================
-  // ✅ CASE 3: SEARCH KEYWORD
-  // =========================
-  else {
-    url = `${this.baseUrl}/s/${encodeURIComponent(keyword)}/`;
-
-    const u = new URL(url);
-
-    if (order && order !== 'trending') {
-      u.searchParams.set('o', order);
-    }
-
-    if (is4k) {
-      u.searchParams.set('q', 'uhd');
-    }
-
-    url = u.toString();
-  }
-
-  console.log({ finalUrl: url }, 'catalog URL');
-  return url;
-}
-
   handlePagination(url, { extra: { skip } }) {
-  const page = this.page(skip);
-  if (!page) return url;
+    const page = this.page(skip);
 
-  const u = new URL(url);
+    if (!page) return url;
 
-  // SpankBang uses /{page}/ AFTER path, BEFORE query
-  let base = u.origin + u.pathname.replace(/\/$/, '');
-  let final = `${base}/${page}/`;
+    const u = new URL(url);
 
-  if (u.search) {
-    final += u.search;
-  }
+    let base = u.origin + u.pathname.replace(/\/$/, '');
 
-  return final;
-}
+    let final = `${base}/${page}/`;
 
-  getCatalogMetas(html, currentUrl) {    
-    const metadataList = [];    
-    const $ = load(html);    
-    
-    const items = $('a.thumb, a.video-item, .video-item a, a[href*="/video"]');    
-    
-    const seen = new Set();    
-    
-items.each((index, element) => {    
-  const $e = $(element);    
-    
-  const link = $e.attr('href');    
-    
-  if (!link) return;    
-    
-  // 🔥 1. Skip pinned/top repeated videos    
-  if (index < 8 && currentUrl.includes('trending')) return;    
-    
-  // 🔥 2. Local dedupe (same page)    
-  if (seen.has(link)) return;    
-  seen.add(link);    
-    
-      const img = $e.find('img');    
-    
-      let poster =    
-  img.attr('data-src') ||    
-  img.attr('data-original') ||    
-  img.attr('src') ||    
-  img.attr('data-preview');    
-    
-      if (poster) {    
-        poster = poster    
-          .replace('/small/', '/large/')    
-          .replace('/medium/', '/large/')    
-          .replace('/thumbs/', '/thumbs/large/');    
-    
-        if (/\/large\//.test(poster)) {    
-          poster = poster.replace('/large/', '/large_hd/');    
-        }    
-      }    
-    
-      const title =    
-  img.attr('alt') ||    
-  $e.attr('title') ||    
-  $e.find('.n').text() ||    
-  $e.text().trim();    
-    
-      if (!link || !title) return;    
-    
-      const videoPageUrl = this.baseUrl + link;    
-    
-const is4kCategory = currentUrl.includes('q=uhd');    
-    
-// 🚫 Skip pinned fake entries EARLY for 4K pages    
-if (is4kCategory) {    
-  const text = $e.text().toLowerCase();    
-  const titleCheck = (title || '').toLowerCase();    
-    
-  const looks4k =    
-    /4k|2160/.test(text) ||    
-    /4k|2160/.test(titleCheck) ||    
-    /uhd/.test(text);    
-    
-  if (!looks4k) {    
-    return; // ❌ skip immediately    
-  }    
-}    
-    
-// 🔥 ADD THIS    
-const uniqueId = `${currentUrl}::${link}::${index}`;    
-    
-metadataList.push(
-  new meta.MetaPreview(
-    uniqueId,
-    'movie',
-    title,
-    poster,
-    {
-      videoPageUrl,
-      is4kCategory,
-      posterShape: 'landscape'
+    if (u.search) {
+      final += u.search;
     }
-  )
-);    
-    });    
-    
-    logger.debug({ count: metadataList.length }, 'catalog items parsed');    
-    return metadataList;    
+
+    return final;
   }
 
-  async getMetadata(args) {
-  logger.debug({ args }, 'getMetadata');
+  // =========================
+  // 🚀 CATALOG
+  // =========================
+  getCatalogMetas(html, currentUrl = '') {
+    if (!html || html.length < 1000) {
+      console.log('❌ INVALID HTML');
+      return [];
+    }
 
-  const { id, extra } = args;
+    const metadataList = [];
 
-  const parts = id.split('::');
-  const link = parts[1];
+    const $ = load(html);
 
-  const cleanLink = link.split('/').slice(0, 3).join('/');
-const videoPageUrl = this.baseUrl + cleanLink + '/';
+    const items = $('a.thumb, a.video-item, .video-item a, a[href*="/video"]');
 
-  return this.fetchHtml(videoPageUrl)
-    .then(html => this.parseVideoPage({ id: videoPageUrl, html, is4kCategory: extra?.is4kCategory }))
-    .catch((error) => {
-      logger.error({ error, args }, 'getMetadata error');
-      throw error;
+    const seen = new Set();
+
+    items.each((index, element) => {
+      const $e = $(element);
+
+      const link = $e.attr('href');
+
+      if (!link) return;
+
+      // skip pinned repeated entries
+      if (currentUrl.includes('trending') && index < 8) return;
+
+      const cleanLink = link.split('?')[0].replace(/\/$/, '');
+
+      if (seen.has(cleanLink)) return;
+
+      seen.add(cleanLink);
+
+      const img = $e.find('img');
+
+      let poster =
+        img.attr('data-src') ||
+        img.attr('data-original') ||
+        img.attr('src') ||
+        img.attr('data-preview');
+
+      if (poster) {
+        poster = poster
+          .replace('/small/', '/large/')
+          .replace('/medium/', '/large/')
+          .replace('/thumbs/', '/thumbs/large/');
+
+        if (/\/large\//.test(poster)) {
+          poster = poster.replace('/large/', '/large_hd/');
+        }
+      }
+
+      const title =
+        img.attr('alt') ||
+        $e.attr('title') ||
+        $e.find('.n').text() ||
+        $e.text().trim();
+
+      if (!title) return;
+
+      const videoPageUrl = this.baseUrl + cleanLink;
+
+      const is4kCategory = currentUrl?.includes('q=uhd');
+
+      if (is4kCategory) {
+        const text = $e.text().toLowerCase();
+        const titleCheck = (title || '').toLowerCase();
+
+        const looks4k =
+          /4k|2160/.test(text) ||
+          /4k|2160/.test(titleCheck) ||
+          /uhd/.test(text);
+
+        if (!looks4k) {
+          return;
+        }
+      }
+
+      metadataList.push(
+        new meta.MetaPreview(cleanLink, 'movie', title, poster, {
+          videoPageUrl,
+          is4kCategory,
+          posterShape: 'landscape',
+        })
+      );
     });
-}
 
+    logger.debug({ count: metadataList.length }, 'catalog items parsed');
+
+    return metadataList;
+  }
+
+  // =========================
+  // 🚀 METADATA
+  // =========================
+  async getMetadata(args) {
+    logger.debug({ args }, 'getMetadata');
+
+    const { id, extra } = args;
+
+    const cleanLink = id.split('?')[0].replace(/\/$/, '');
+
+    const videoPageUrl = cleanLink.startsWith('http')
+      ? cleanLink
+      : this.baseUrl + cleanLink;
+
+    return this.fetchHtml(videoPageUrl)
+      .then((html) =>
+        this.parseVideoPage({
+          id: videoPageUrl,
+          html,
+          is4kCategory: extra?.is4kCategory,
+        })
+      )
+      .catch((error) => {
+        logger.error({ error, args }, 'getMetadata error');
+        throw error;
+      });
+  }
+
+  // =========================
+  // 🚀 VIDEO PAGE
+  // =========================
   async parseVideoPage({ html, is4kCategory }) {
+    if (!html || html.length < 1000) {
+      console.log('❌ INVALID VIDEO HTML');
+      return {};
+    }
+
     const $ = load(html);
 
     const url = $('meta[property="og:url"]').attr('content');
@@ -298,22 +361,27 @@ const videoPageUrl = this.baseUrl + cleanLink + '/';
 
     const scripts = $('script')
       .toArray()
-      .map(el => el.children?.[0]?.data || '')
+      .map((el) => el.children?.[0]?.data || '')
       .join('\n');
 
     const regex = /stream_data\s*=\s*(\{[^;]+\})/;
+
     const match = scripts.match(regex);
 
     let streams = [];
 
+    // =========================
+    // 🚀 STREAM_DATA PARSE
+    // =========================
     if (match) {
       try {
         console.log('⚡ Using stream_data');
 
         let jsonString = match[1];
+
         jsonString = jsonString
-  .replace(/([{,])\s*([a-zA-Z0-9_]+)\s*:/g, '$1"$2":') // quote keys
-  .replace(/'/g, '"'); // single → double quotes
+          .replace(/([{,])\s*([a-zA-Z0-9_]+)\s*:/g, '$1"$2":')
+          .replace(/'/g, '"');
 
         const streamsData = JSON.parse(jsonString);
 
@@ -322,36 +390,37 @@ const videoPageUrl = this.baseUrl + cleanLink + '/';
           url,
           type: Provider.TYPE,
         }));
-
       } catch (e) {
         console.log('❌ stream_data parse failed', e);
       }
     }
 
     if (streams.length) {
-  console.log('✅ stream_data success');
+      console.log('✅ stream_data success');
 
-  // ✅ STRICT 4K FILTER (ADD HERE ALSO)
-  if (is4kCategory) {
-    const has4k = streams.some(s =>
-      /2160|4k/i.test(s.name) || /2160|4k/i.test(s.url)
-    );
+      if (is4kCategory) {
+        const has4k = streams.some(
+          (s) => /2160|4k/i.test(s.name) || /2160|4k/i.test(s.url)
+        );
 
-    if (!has4k) {
-      console.log('🚫 Skipping non-4K video (stream_data)');
-      return {};
+        if (!has4k) {
+          console.log('🚫 Skipping non-4K video (stream_data)');
+          return {};
+        }
+      }
+
+      return new meta.MetaResponse(url, 'movie', title, {
+        streams,
+        poster,
+        background: poster,
+        description,
+        posterShape: 'landscape',
+      });
     }
-  }
 
-  return new meta.MetaResponse(url, 'movie', title, {
-    streams,
-    poster,
-    background: poster,
-    description,
-    posterShape: 'landscape'
-  });
-}
-
+    // =========================
+    // 🚀 FALLBACK HLS PARSE
+    // =========================
     const m3u8Match = scripts.match(/https?:\/\/[^"' ]+\.m3u8[^"' ]*/);
 
     if (!m3u8Match) {
@@ -365,13 +434,14 @@ const videoPageUrl = this.baseUrl + cleanLink + '/';
       const cached = hlsCache.get(masterUrl);
 
       if (Date.now() - cached.time < CACHE_TTL) {
-        console.log('⚡ CACHE HIT');
+        console.log('⚡ HLS CACHE HIT');
+
         return new meta.MetaResponse(url, 'movie', title, {
           streams: cached.streams,
           poster,
           background: poster,
           description,
-          posterShape: 'landscape'
+          posterShape: 'landscape',
         });
       }
     }
@@ -379,15 +449,20 @@ const videoPageUrl = this.baseUrl + cleanLink + '/';
     console.log('🌐 HLS parsing started');
 
     const has4k = masterUrl.includes(',4k,');
+
     let forced4kStream = null;
     let forced4kUrl;
 
     if (!has4k) {
       const idMatch = masterUrl.match(/\/(\d+)-/);
+
       if (idMatch) {
         const videoId = idMatch[1];
+
         const base = masterUrl.split('/hls/')[0] + '/hls/';
+
         const pathParts = masterUrl.split('/hls/')[1].split('/');
+
         const folderPath = pathParts.slice(0, 2).join('/');
 
         forced4kUrl = `${base}${folderPath}/${videoId}-4k.mp4/index-v1-a1.m3u8`;
@@ -398,7 +473,7 @@ const videoPageUrl = this.baseUrl + cleanLink + '/';
       const headers = {
         referer: 'https://spankbang.com/',
         origin: 'https://spankbang.com',
-        'cookie': 'sb=1; age_verified=1;', // ✅ ALSO ADDED HERE
+        cookie: 'sb=1; age_verified=1;',
         'user-agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36',
       };
@@ -406,7 +481,10 @@ const videoPageUrl = this.baseUrl + cleanLink + '/';
       const [playlistRes, fourkRes] = await Promise.all([
         fetch(masterUrl, { headers }),
         forced4kUrl
-          ? fetch(forced4kUrl, { method: 'HEAD', headers }).catch(() => null)
+          ? fetch(forced4kUrl, {
+              method: 'HEAD',
+              headers,
+            }).catch(() => null)
           : Promise.resolve(null),
       ]);
 
@@ -414,6 +492,7 @@ const videoPageUrl = this.baseUrl + cleanLink + '/';
 
       if (fourkRes && fourkRes.ok) {
         console.log('🔥 4K FOUND');
+
         forced4kStream = {
           name: '2160p 4K',
           url: forced4kUrl,
@@ -423,7 +502,9 @@ const videoPageUrl = this.baseUrl + cleanLink + '/';
       }
 
       const text = await playlistRes.text();
+
       const lines = text.split('\n');
+
       const variants = [];
 
       for (let i = 0; i < lines.length; i++) {
@@ -432,16 +513,26 @@ const videoPageUrl = this.baseUrl + cleanLink + '/';
         const line = lines[i];
 
         if (line.includes('#EXT-X-STREAM-INF')) {
-          const height = parseInt(line.match(/RESOLUTION=\d+x(\d+)/)?.[1] || 0);
-          const bitrate = parseInt(line.match(/BANDWIDTH=(\d+)/)?.[1] || 0);
+          const height = parseInt(
+            line.match(/RESOLUTION=\d+x(\d+)/)?.[1] || 0
+          );
+
+          const bitrate = parseInt(
+            line.match(/BANDWIDTH=(\d+)/)?.[1] || 0
+          );
 
           const nextLine = lines[i + 1];
+
           if (!nextLine) continue;
 
           const streamUrl = new URL(nextLine, masterUrl).toString();
 
           let realHeight = height;
-          if ((bitrate > 12000000 && height === 1080) || /4k|2160/i.test(streamUrl)) {
+
+          if (
+            (bitrate > 12000000 && height === 1080) ||
+            /4k|2160/i.test(streamUrl)
+          ) {
             realHeight = 2160;
           }
 
@@ -455,7 +546,9 @@ const videoPageUrl = this.baseUrl + cleanLink + '/';
         }
       }
 
-      variants.sort((a, b) => b.height - a.height || b.bitrate - a.bitrate);
+      variants.sort(
+        (a, b) => b.height - a.height || b.bitrate - a.bitrate
+      );
 
       streams = variants.map(({ height, bitrate, ...rest }) => rest);
 
@@ -469,7 +562,6 @@ const videoPageUrl = this.baseUrl + cleanLink + '/';
       });
 
       console.log('✅ STREAMS READY');
-
     } catch (err) {
       console.log('❌ HLS parsing failed', err);
     }
@@ -479,24 +571,23 @@ const videoPageUrl = this.baseUrl + cleanLink + '/';
       return {};
     }
 
-// ✅ STRICT 4K FILTER
-if (is4kCategory) {
-  const has4k = streams.some(s =>
-    /2160|4k/i.test(s.name) || /2160|4k/i.test(s.url)
-  );
+    if (is4kCategory) {
+      const has4k = streams.some(
+        (s) => /2160|4k/i.test(s.name) || /2160|4k/i.test(s.url)
+      );
 
-  if (!has4k) {
-    console.log('🚫 Skipping non-4K video');
-    return {}; // ❌ REMOVE from catalog
-  }
-}
+      if (!has4k) {
+        console.log('🚫 Skipping non-4K video');
+        return {};
+      }
+    }
 
     return new meta.MetaResponse(url, 'movie', title, {
       streams,
       poster,
       background: poster,
       description,
-      posterShape: 'landscape'
+      posterShape: 'landscape',
     });
   }
 }
