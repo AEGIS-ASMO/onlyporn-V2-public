@@ -87,7 +87,7 @@ class FreePornVideosProvider extends Provider {
     return url;    
   }    
 
-    async fetchHtml(url) {    
+      async fetchHtml(url) {    
     const cached = htmlCache.get(url);    
 
     if (cached && Date.now() - cached.time < HTML_TTL) {    
@@ -101,146 +101,67 @@ class FreePornVideosProvider extends Provider {
     const promise = (async () => {    
       try {    
         logger.info({ url }, 'Fetching FreePornVideos page');    
-
         let html;    
-        let loopLimit = 0;
 
-        while (!html && loopLimit < 2) {
-          loopLimit++;
+        if (!process.env.FLARESOLVERR_URL) {    
+          throw new Error('No FlareSolverr configured');    
+        }    
 
-          const hasSession =    
-            sessionStore.cookies &&    
-            sessionStore.userAgent &&    
-            Date.now() - sessionStore.created < SESSION_TTL;    
+        const flareUrl = `${process.env.FLARESOLVERR_URL.replace(/\/$/, '')}/v1`;    
 
-          //    
-          // 1. TRY DIRECT REQUEST USING SAVED ALIGNED SESSION    
-          //    
-          if (hasSession) {    
-            try {    
-              logger.info('Using saved Cloudflare session');    
+        // If a request is already running, wait for it to clear so we can reuse the active session state
+        if (flareSolverrLockPromise) {
+          logger.info('Waiting on existing FlareSolverr generation lock...');
+          await flareSolverrLockPromise;
+        }
 
-              const directRes = await axios.get(url, {    
-                headers: {    
-                  'User-Agent': sessionStore.userAgent,    
-                  'Cookie': sessionStore.cookies,    
-                  'Referer': this.baseUrl + '/',    
-                  'Origin': this.baseUrl,    
-                  'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',    
-                  'Accept-Language': 'en-US,en;q=0.9',    
-                  'Cache-Control': 'no-cache',    
-                  'Pragma': 'no-cache',
-                  'Sec-Ch-Ua': '"Chromium";v="142", "Not(A:Brand";v="99"',
-                  'Sec-Ch-Ua-Mobile': '?0',
-                  'Sec-Ch-Ua-Platform': '"Linux"',
-                  'Sec-Fetch-Dest': 'document',
-                  'Sec-Fetch-Mode': 'navigate',
-                  'Sec-Fetch-Site': 'none',
-                  'Sec-Fetch-User': '?1',
-                  'Upgrade-Insecure-Requests': '1'
-                },
-                timeout: 12000,
-                maxRedirects: 5
-              });    
+        // Instantiate structural execution lock rule
+        flareSolverrLockPromise = (async () => {
+          logger.info({ flareSolverr: flareUrl }, 'Executing proxy fetch request through FlareSolverr');    
 
-              const testHtml = directRes.data;
-              const blocked =    
-                !testHtml ||    
-                testHtml.includes('Just a moment') ||    
-                testHtml.includes('cf-challenge') ||    
-                testHtml.includes('captcha-delivery') ||
-                testHtml.includes('Enable JavaScript and cookies');    
-
-              if (blocked) {    
-                logger.warn('Saved session expired or flagged by security layer');    
-                sessionStore.cookies = '';    
-                sessionStore.userAgent = '';
-              } else {    
-                logger.info('Direct session request succeeded');    
-                html = testHtml;
-                break; 
-              }    
-            } catch (err) {    
-              logger.warn({ error: err.message }, 'Direct session request failed');    
-              sessionStore.cookies = '';    
-              sessionStore.userAgent = '';
+          // We use request.get but force FlareSolverr to reuse its background 'stremio_session' profile context
+          const response = await axios.post(    
+            flareUrl,    
+            {    
+              cmd: 'request.get',    
+              url,
+              session: 'stremio_session',
+              maxTimeout: 60000    
+            },    
+            {    
+              headers: { 'Content-Type': 'application/json' },    
+              timeout: 75000    
             }    
+          );    
+
+          if (!response.data || !response.data.solution || !response.data.solution.response) {    
+            throw new Error('Invalid or unreadable FlareSolverr response payload structural profile');    
           }    
 
-          //    
-          // 2. FALLBACK TO FLARESOLVERR WITH CONCURRENCY LOCK
-          //    
-          if (!html) {    
-            if (!process.env.FLARESOLVERR_URL) {    
-              throw new Error('No FlareSolverr configured');    
-            }    
+          return response.data.solution.response;
+        })();
 
-            if (flareSolverrLockPromise) {
-              logger.info('Waiting on existing FlareSolverr generation lock...');
-              await flareSolverrLockPromise;
-              continue; 
-            }
-
-            const flareUrl = `${process.env.FLARESOLVERR_URL.replace(/\/$/, '')}/v1`;    
-
-            flareSolverrLockPromise = (async () => {
-              logger.info({ flareSolverr: flareUrl }, 'Refreshing session using FlareSolverr');    
-
-              const response = await axios.post(    
-                flareUrl,    
-                {    
-                  cmd: 'request.get',    
-                  url,    
-                  maxTimeout: 60000    
-                },    
-                {    
-                  headers: { 'Content-Type': 'application/json' },    
-                  timeout: 70000    
-                }    
-              );    
-
-              if (!response.data?.solution?.response) {    
-                throw new Error('Invalid FlareSolverr response payload structural profile');    
-              }    
-
-              const cookies = response.data.solution.cookies || [];
-              
-              // 🧽 FILTER: Only keep cookies originating from the actual target site domain
-              const targetCookies = cookies.filter(c => c.domain && c.domain.includes('freepornvideos.xxx'));
-              
-              sessionStore.cookies = extractCookies(targetCookies);    
-              sessionStore.userAgent = response.data.solution.userAgent;
-              sessionStore.created = Date.now();    
-
-              logger.info(
-                { cookieCount: targetCookies.length, userAgentUsed: sessionStore.userAgent }, 
-                'Global Cloudflare session refreshed successfully'
-              );
-
-              return response.data.solution.response;
-            })();
-
-            try {
-              const solvedHtml = await flareSolverrLockPromise;
-              html = solvedHtml;
-            } catch (flareErr) {
-              logger.error({ msg: flareErr.message }, 'FlareSolverr execution token refresh failed');
-            } finally {
-              flareSolverrLockPromise = null;
-            }
-          }
+        try {
+          html = await flareSolverrLockPromise;
+        } catch (flareErr) {
+          logger.error({ msg: flareErr.message }, 'FlareSolverr execution proxy roundtrip failed');
+          throw flareErr;
+        } finally {
+          // Instantly clear lock state control flag for the next awaiting concurrent request item
+          flareSolverrLockPromise = null;
         }
 
         if (!html || html.length < 5000) {    
-          throw new Error('Invalid or blocked HTML payload');    
+          throw new Error('Invalid or blocked HTML payload returned from proxy');    
         }    
 
+        // Cache valid HTML responses securely
         htmlCache.set(url, {    
           data: html,    
           time: Date.now()    
         });    
 
-        if (htmlCache.size > 300) {
+        if (htmlCache.size > 300) {    
           const firstKey = htmlCache.keys().next().value;    
           htmlCache.delete(firstKey);    
         }    
@@ -264,6 +185,7 @@ class FreePornVideosProvider extends Provider {
     inFlight.set(url, promise);    
     return promise;    
   }
+
     
 
   getInitialUrl() {    
