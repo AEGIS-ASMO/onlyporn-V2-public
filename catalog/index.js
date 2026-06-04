@@ -12,7 +12,6 @@ function randomize(catalogs) {
 }
 
 const catalogNames = [
-  'freepornvideos',
   'spankbang',
   'porntrex',
   'eporner',
@@ -25,8 +24,7 @@ const catalogs = [
   ...spankbangCatalogs,
   porntrexCatalog,
   xvideosCatalog,
-  xnxxCatalog,
-freepornvideosCatalog
+  xnxxCatalog
 ];
 
 const addonEnabled = (id) => {
