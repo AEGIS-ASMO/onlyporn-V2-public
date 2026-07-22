@@ -2,6 +2,7 @@ const { load } = require('cheerio');
 const logger = require('../logger');
 const { meta } = require('../model');
 const Provider = require('./provider');
+const { gotScraping } = require('got-scraping'); // 🚀 IMPORTED TLS SPOOFER
 
 // 🚀 SIMPLE MEMORY CACHE
 const hlsCache = new Map();
@@ -36,34 +37,28 @@ class SpankbangProvider extends Provider {
     logger.info({ url }, 'fetching url');
 
     try {
-      // NOTE: If you still encounter CF blocks, replace this native fetch 
-      // with a proxy request or a TLS-spoofing client (like 'cycletls' or 'tls-client')
-      const response = await fetch(url, {
+      // 🚀 Using gotScraping instead of native fetch to bypass Cloudflare
+      const response = await gotScraping({
+        url,
+        headerGeneratorOptions: {
+          browsers: ['chrome'],
+          operatingSystems: ['windows', 'macos'],
+        },
         headers: {
-          'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
-          'accept-language': 'en-US,en;q=0.9',
-          'cache-control': 'no-cache',
-          'pragma': 'no-cache',
-          'upgrade-insecure-requests': '1',
           'referer': 'https://spankbang.com/',
-          'origin': 'https://spankbang.com',
-          'cookie': 'sb=1; age_verified=1; hasVisited=1;',
-          'sec-fetch-site': 'same-origin',
-          'sec-fetch-mode': 'navigate',
-          'sec-fetch-user': '?1',
-          'sec-fetch-dest': 'document',
-          'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36',
+          'cookie': 'sb=1; age_verified=1; hasVisited=1;'
         }
       });
 
-      const html = await response.text();
+      const html = response.body;
+      
       if (html.includes('cf-chl') || html.includes('Just a moment')) {
-        console.log('🚫 CLOUDFLARE BLOCK');
+        console.log('🚫 CLOUDFLARE BLOCK (IP might be flagged)');
       }
 
       return html;
     } catch (error) {
-      logger.error(error);
+      logger.error({ err: error.message }, 'fetchHtml error');
       return '';
     }
   }
@@ -97,9 +92,6 @@ class SpankbangProvider extends Provider {
     let url;
     const isBaseCategory = pathMappings[keyword];
 
-    // =========================
-    // ✅ CASE 1: BASE CATEGORY
-    // =========================
     if (isBaseCategory) {
       url = this.baseUrl + pathMappings[keyword];
       const u = new URL(url);
@@ -115,12 +107,7 @@ class SpankbangProvider extends Provider {
       }
 
       url = u.toString();
-    }
-
-    // =========================
-    // ✅ CASE 2: PURE 4K (no keyword)
-    // =========================
-    else if (keyword === '4k') {
+    } else if (keyword === '4k') {
       url = this.baseUrl + pathMappings.trending;
       const u = new URL(url);
       u.searchParams.set('q', 'uhd');
@@ -130,12 +117,7 @@ class SpankbangProvider extends Provider {
       }
 
       url = u.toString();
-    }
-
-    // =========================
-    // ✅ CASE 3: SEARCH KEYWORD
-    // =========================
-    else {
+    } else {
       url = `${this.baseUrl}/s/${encodeURIComponent(keyword)}/`;
       const u = new URL(url);
 
@@ -159,8 +141,6 @@ class SpankbangProvider extends Provider {
     if (!page) return url;
 
     const u = new URL(url);
-
-    // SpankBang uses /{page}/ AFTER path, BEFORE query
     let base = u.origin + u.pathname.replace(/\/$/, '');
     let final = `${base}/${page}/`;
 
@@ -183,10 +163,8 @@ class SpankbangProvider extends Provider {
 
       if (!link) return;    
 
-      // 🔥 1. Skip pinned/top repeated videos    
       if (index < 8 && currentUrl.includes('trending')) return;    
 
-      // 🔥 2. Local dedupe (same page)    
       if (seen.has(link)) return;    
       seen.add(link);    
 
@@ -219,7 +197,6 @@ class SpankbangProvider extends Provider {
       const videoPageUrl = this.baseUrl + link;    
       const is4kCategory = currentUrl.includes('q=uhd');    
 
-      // 🚫 Skip pinned fake entries EARLY for 4K pages    
       if (is4kCategory) {    
         const text = $e.text().toLowerCase();    
         const titleCheck = (title || '').toLowerCase();    
@@ -229,12 +206,9 @@ class SpankbangProvider extends Provider {
           /4k|2160/.test(titleCheck) ||    
           /uhd/.test(text);    
 
-        if (!looks4k) {    
-          return; // ❌ skip immediately    
-        }    
+        if (!looks4k) return;    
       }    
 
-      // 🔥 FIX 4: Encode the 4K state into the ID so getMetadata can read it
       const uniqueId = `${currentUrl}::${link}::${is4kCategory ? '4k' : 'std'}::${index}`;    
 
       metadataList.push(
@@ -260,12 +234,10 @@ class SpankbangProvider extends Provider {
     logger.debug({ args }, 'getMetadata');
 
     const { id } = args;
-
     const parts = id.split('::');
-    const link = parts[1]; // The exact href path
-    const is4kCategory = parts[2] === '4k'; // Recover state from ID
+    const link = parts[1]; 
+    const is4kCategory = parts[2] === '4k'; 
 
-    // 🔥 FIX 3: Keep the full link path instead of slicing off the end
     const videoPageUrl = link.startsWith('http') ? link : `${this.baseUrl}${link}`;
 
     return this.fetchHtml(videoPageUrl)
@@ -291,7 +263,6 @@ class SpankbangProvider extends Provider {
 
     let streams = [];
 
-    // 🔥 FIX 2: Safely extract stream_data bypassing buggy JSON.parse logic
     const regex = /stream_data\s*=\s*(\{[\s\S]*?\});/;
     const match = scripts.match(regex);
 
@@ -300,7 +271,6 @@ class SpankbangProvider extends Provider {
         console.log('⚡ Using stream_data');
         const rawData = match[1];
         
-        // Directly match quality and URL using Regex
         const urlMatches = [...rawData.matchAll(/['"]?(\d+p|4k|720p|1080p)['"]?\s*:\s*['"](https?:[^'"]+)['"]/ig)];
 
         streams = urlMatches.map(([, quality, streamUrl]) => ({
@@ -379,21 +349,20 @@ class SpankbangProvider extends Provider {
     try {
       const headers = {
         referer: 'https://spankbang.com/',
-        origin: 'https://spankbang.com',
         'cookie': 'sb=1; age_verified=1;', 
-        'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36',
       };
 
+      // 🚀 Replaced fetch with gotScraping for HLS playlists
       const [playlistRes, fourkRes] = await Promise.all([
-        fetch(masterUrl, { headers }),
+        gotScraping({ url: masterUrl, headers }),
         forced4kUrl
-          ? fetch(forced4kUrl, { method: 'HEAD', headers }).catch(() => null)
+          ? gotScraping({ url: forced4kUrl, method: 'HEAD', headers, throwHttpErrors: false }).catch(() => null)
           : Promise.resolve(null),
       ]);
 
       console.log('📡 Playlist fetched');
 
-      if (fourkRes && fourkRes.ok) {
+      if (fourkRes && fourkRes.statusCode === 200) {
         console.log('🔥 4K FOUND');
         forced4kStream = {
           name: '2160p 4K',
@@ -403,7 +372,7 @@ class SpankbangProvider extends Provider {
         };
       }
 
-      const text = await playlistRes.text();
+      const text = playlistRes.body; // got-scraping returns body directly
       const lines = text.split('\n');
       const variants = [];
 
@@ -451,7 +420,7 @@ class SpankbangProvider extends Provider {
       console.log('✅ STREAMS READY');
 
     } catch (err) {
-      console.log('❌ HLS parsing failed', err);
+      console.log('❌ HLS parsing failed', err.message);
     }
 
     if (!streams.length) {
