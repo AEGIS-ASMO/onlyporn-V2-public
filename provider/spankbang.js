@@ -2,7 +2,8 @@ const { load } = require('cheerio');
 const logger = require('../logger');
 const { meta } = require('../model');
 const Provider = require('./provider');
-const { gotScraping } = require('got-scraping'); // 🚀 IMPORTED TLS SPOOFER
+
+// ❌ REMOVED: const { gotScraping } = require('got-scraping');
 
 // 🚀 SIMPLE MEMORY CACHE
 const hlsCache = new Map();
@@ -37,7 +38,9 @@ class SpankbangProvider extends Provider {
     logger.info({ url }, 'fetching url');
 
     try {
-      // 🚀 Using gotScraping instead of native fetch to bypass Cloudflare
+      // 🚀 DYNAMIC IMPORT: Works in CommonJS to load ESM packages
+      const { gotScraping } = await import('got-scraping');
+
       const response = await gotScraping({
         url,
         headerGeneratorOptions: {
@@ -352,7 +355,9 @@ class SpankbangProvider extends Provider {
         'cookie': 'sb=1; age_verified=1;', 
       };
 
-      // 🚀 Replaced fetch with gotScraping for HLS playlists
+      // 🚀 DYNAMIC IMPORT: Works in CommonJS
+      const { gotScraping } = await import('got-scraping');
+
       const [playlistRes, fourkRes] = await Promise.all([
         gotScraping({ url: masterUrl, headers }),
         forced4kUrl
@@ -372,7 +377,7 @@ class SpankbangProvider extends Provider {
         };
       }
 
-      const text = playlistRes.body; // got-scraping returns body directly
+      const text = playlistRes.body;
       const lines = text.split('\n');
       const variants = [];
 
