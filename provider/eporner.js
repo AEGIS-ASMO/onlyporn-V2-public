@@ -171,48 +171,63 @@ class EpornerProvider extends Provider {
    * =========================
    */
   getCatalogMetas(html) {
-    const metadataList = [];
-    const $ = load(html);
+  const metadataList = [];
+  const $ = load(html);
 
-    $('div.mb').each((_, element) => {
-      const $e = $(element)
-        .children('.mbimg')
-        .first();
+  logger.info({
+    htmlLength: html.length,
+    title: $('title').text(),
+    hasAgeVerification:
+      /age verification/i.test(html),
+    hasMb:
+      $('div.mb').length,
+    first500:
+      html.substring(0, 500)
+  }, 'Eporner catalog response');
 
-      const $a = $e
-        .children('.mbcontent')
-        .children()
-        .first();
+  $('div.mb').each((_, element) => {
+    const $e = $(element)
+      .children('.mbimg')
+      .first();
 
-      const $img = $a
-        .children('img')
-        .first();
+    const $a = $e
+      .children('.mbcontent')
+      .children()
+      .first();
 
-      const poster =
-        $img.attr('data-src') ||
-        $img.attr('src');
+    const $img = $a
+      .children('img')
+      .first();
 
-      const title = $img.attr('alt');
-      const videoPageUrl = $a.attr('href');
+    const poster =
+      $img.attr('data-src') ||
+      $img.attr('src');
 
-      if (videoPageUrl) {
-        metadataList.push(
-          new meta.MetaPreview(
-            this.baseUrl + videoPageUrl,
-            'movie',
-            title,
-            poster,
-            {
-              videoPageUrl,
-              posterShape: 'landscape'
-            }
-          )
-        );
-      }
-    });
+    const title = $img.attr('alt');
+    const videoPageUrl = $a.attr('href');
 
-    return metadataList;
-  }
+    if (videoPageUrl) {
+      metadataList.push(
+        new meta.MetaPreview(
+          this.baseUrl + videoPageUrl,
+          'movie',
+          title,
+          poster,
+          {
+            videoPageUrl,
+            posterShape: 'landscape'
+          }
+        )
+      );
+    }
+  });
+
+  logger.info({
+    metasSize: metadataList.length
+  }, 'Eporner catalog parsed');
+
+  return metadataList;
+}
 
   /*
    * =========================
