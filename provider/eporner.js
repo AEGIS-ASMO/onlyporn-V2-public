@@ -5,29 +5,13 @@ const logger = require('../logger');
 const { meta } = require('../model');
 const Provider = require('./provider');
 
-/* =========================================================
-   Eporner configuration
-========================================================= */
-
-const SORT_MAPPINGS = {
-  'most recent': '',
-  'weekly top': 'SORT-top-weekly',
-  'monthly top': 'SORT-top-monthly',
-  'most viewed': 'SORT-most-viewed',
-  'top rated': 'SORT-top-rated',
-  'longest': 'SORT-longest',
-};
-
 /*
- * These are the Eporner category slugs.
+===========================================================
+EPORNER CATEGORY MAPPINGS
+===========================================================
+*/
 
- * The two confirmed by the site structure are:
- *   4k porn  -> 4k-porn
- *   hd 1080p -> hd-sex
- *
- * The others follow the same Eporner /cat/{slug}/ pattern.
- */
-const GENRE_MAPPINGS = {
+const genrePathMappings = {
   '4k porn': '4k-porn',
   'hd 1080p': 'hd-sex',
   '60fps': '60fps',
@@ -44,126 +28,99 @@ const GENRE_MAPPINGS = {
   'hq porn': 'hq-porn',
 };
 
-/* =========================================================
-   Cache
-========================================================= */
+/*
+===========================================================
+SORT MAPPINGS
+
+Most Recent = no SORT suffix.
+===========================================================
+*/
+
+const sortByMappings = {
+  'Most Recent': '',
+  'Weekly Top': 'SORT-top-weekly',
+  'Monthly Top': 'SORT-top-monthly',
+  'Most Viewed': 'SORT-most-viewed',
+  'Top Rated': 'SORT-top-rated',
+  'Longest': 'SORT-longest',
+};
+
+/*
+===========================================================
+CACHE
+
+HTML can safely be cached briefly.
+
+DO NOT aggressively cache signed HLS URLs because Eporner
+generates URLs containing hash/expires/ip parameters.
+===========================================================
+*/
 
 const htmlCache = new Map();
-const metaCache = new Map();
-const streamCache = new Map();
+const pendingRequests = new Map();
 
-const inFlightHtml = new Map();
-const inFlightMeta = new Map();
-const inFlightStreams = new Map();
+const HTML_TTL = 1000 * 10; // 10 seconds
+const MAX_CACHE = 300;
 
-const HTML_TTL = 1000 * 60 * 5;       // 5 minutes
-const META_TTL = 1000 * 60 * 5;       // 5 minutes
-const STREAM_TTL = 1000 * 60 * 2;     // 2 minutes
+/*
+===========================================================
+HELPERS
+===========================================================
+*/
 
-const MAX_CACHE_SIZE = 300;
+function normalizeUrl(url, baseUrl) {
+  if (!url) return null;
 
-/* =========================================================
-   Helpers
-========================================================= */
-
-function cacheGet(cache, key, ttl) {
-  const cached = cache.get(key);
-
-  if (!cached) {
+  if (typeof url !== 'string') {
     return null;
   }
 
-  if (Date.now() - cached.time >= ttl) {
-    cache.delete(key);
-    return null;
-  }
+  url = url
+    .replace(/\\\//g, '/')
+    .replace(/&amp;/g, '&')
+    .replace(/\\u0026/g, '&')
+    .trim();
 
-  return cached.data;
-}
-
-function cacheSet(cache, key, data) {
-  cache.set(key, {
-    data,
-    time: Date.now(),
-  });
-
-  if (cache.size > MAX_CACHE_SIZE) {
-    const firstKey = cache.keys().next().value;
-
-    if (firstKey !== undefined) {
-      cache.delete(firstKey);
-    }
-  }
-}
-
-function absoluteUrl(url, baseUrl) {
-  if (!url || typeof url !== 'string') {
-    return null;
+  if (url.startsWith('//')) {
+    return 'https:' + url;
   }
 
   try {
     return new URL(url, baseUrl).href;
-  } catch (e) {
+  } catch {
     return url;
   }
 }
 
-function cleanText(value = '') {
-  return String(value)
+function cleanText(value) {
+  if (!value) return '';
+
+  return value
     .replace(/\s+/g, ' ')
+    .replace(/\u00a0/g, ' ')
     .trim();
 }
 
-function normalizeTitle(title = '') {
-  return cleanText(title)
-    .replace(/^eporner\s*[-:]?\s*/i, '')
-    .trim() || 'Video';
+function extractVideoId(url) {
+  if (!url) return null;
+
+  const match = url.match(/\/video-([^/]+)\//i);
+
+  return match ? match[1] : null;
+}
+
+function isVideoUrl(url) {
+  return !!(
+    url &&
+    /\/video-[^/]+(?:\/|$)/i.test(url)
+  );
 }
 
 /*
- * Extract a JS assignment such as:
-
- * EP.video.player.hash = 'abcdef...';
- *
- * or:
-
- * EP.video.player.vid = '123456';
- */
-function extractJsValue(html, pattern) {
-  const match = html.match(pattern);
-
-  return match && match[1]
-    ? match[1].trim()
-    : null;
-}
-
-/*
- * Parse Eporner metadata.
- */
-function extractMetaMap($) {
-  const map = {};
-
-  $('meta').each((_, element) => {
-    const attribs = element.attribs || {};
-
-    const key =
-      attribs.name ||
-      attribs.property ||
-      attribs.itemprop;
-
-    const value = attribs.content;
-
-    if (key && value) {
-      map[key] = value;
-    }
-  });
-
-  return map;
-}
-
-/* =========================================================
-   Provider
-========================================================= */
+===========================================================
+PROVIDER
+===========================================================
+*/
 
 class EpornerProvider extends Provider {
 
@@ -179,260 +136,137 @@ class EpornerProvider extends Provider {
     return new EpornerProvider();
   }
 
-  /* =======================================================
-     HTTP
-  ======================================================= */
-
-  async fetchHtml(url) {
-
-    const cached = cacheGet(
-      htmlCache,
-      url,
-      HTML_TTL
-    );
-
-    if (cached !== null) {
-      logger.debug(
-        { url },
-        'Eporner HTML cache hit'
-      );
-
-      return cached;
-    }
-
-    if (inFlightHtml.has(url)) {
-      logger.debug(
-        { url },
-        'Eporner HTML request already in flight'
-      );
-
-      return inFlightHtml.get(url);
-    }
-
-    const promise = (async () => {
-
-      try {
-
-        logger.info(
-          { url },
-          'Eporner fetching URL'
-        );
-
-        const response = await fetch(url, {
-          redirect: 'follow',
-          headers: {
-            'accept':
-              'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-
-            'accept-language':
-              'en-US,en;q=0.9',
-
-            'cache-control':
-              'no-cache',
-
-            'pragma':
-              'no-cache',
-
-            'upgrade-insecure-requests':
-              '1',
-
-            'referer':
-              'https://www.eporner.com/',
-
-            'user-agent':
-              'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36',
-          },
-        });
-
-        const html = await response.text();
-
-        logger.info(
-          {
-            url,
-            status: response.status,
-            ok: response.ok,
-            finalUrl: response.url,
-            htmlLength: html.length,
-          },
-          'Eporner HTML response'
-        );
-
-        if (
-          html.includes('cf-chl') ||
-          html.includes('Just a moment') ||
-          html.includes('challenge-platform') ||
-          html.includes('Attention Required')
-        ) {
-          logger.warn(
-            { url },
-            'Possible Eporner/Cloudflare challenge detected'
-          );
-        }
-
-        if (!response.ok) {
-          logger.warn(
-            {
-              url,
-              status: response.status,
-            },
-            'Eporner HTTP request failed'
-          );
-
-          return '';
-        }
-
-        cacheSet(
-          htmlCache,
-          url,
-          html
-        );
-
-        return html;
-
-      } catch (error) {
-
-        logger.error(
-          {
-            error,
-            url,
-          },
-          'Eporner fetchHtml failed'
-        );
-
-        return '';
-
-      } finally {
-
-        inFlightHtml.delete(url);
-
-      }
-
-    })();
-
-    inFlightHtml.set(url, promise);
-
-    return promise;
-  }
-
-  /* =======================================================
-     Catalog
-  ======================================================= */
+  /*
+  ===========================================================
+  DEFAULT CATALOG
+  ===========================================================
+  */
 
   getInitialUrl() {
-    /*
-     * Avoid the main Eporner homepage.
-     *
-     * Default catalog:
-     * https://www.eporner.com/top-rated/
-     */
-    return `${this.baseUrl}/top-rated/`;
-  }
-
-  handleSearch({ extra: { search: keyword } }) {
-
-    return `${this.baseUrl}/search/${encodeURIComponent(
-      keyword
-    )}/`;
+    return `${this.baseUrl}/cat/all/`;
   }
 
   /*
-   * Converts:
+  ===========================================================
+  SEARCH
+  ===========================================================
+  */
 
-   * 4k Porn (Most Recent)
-   *
-   * into:
-   *
-   * https://www.eporner.com/cat/4k-porn/
-   *
-   * and:
-   *
-   * 4k Porn (Top Rated)
-   *
-   * into:
-   *
-   * https://www.eporner.com/cat/4k-porn/SORT-top-rated/
-   */
-  handleGenre({ extra }) {
+  handleSearch({ extra: { search: keyword } }) {
+    return `${this.baseUrl}/search/${encodeURIComponent(keyword)}/`;
+  }
 
-    const selected = cleanText(
-      extra?.genre || ''
-    );
+  /*
+  ===========================================================
+  GENRE
 
-    if (!selected) {
-      return this.getInitialUrl();
+  Examples:
+
+  4k porn (Most Recent)
+  /cat/4k-porn/
+
+  4k porn (Top Rated)
+  /cat/4k-porn/SORT-top-rated/
+
+  hd 1080p (Weekly Top)
+  /cat/hd-sex/SORT-top-weekly/
+
+  ===========================================================
+  */
+
+  handleGenre({ extra = {} }) {
+
+    const rawGenre = cleanText(extra.genre || '');
+
+    if (!rawGenre) {
+      return `${this.baseUrl}/cat/all/`;
     }
 
-    const match = selected.match(
-      /^(.+?)\s*\(([^)]+)\)$/
+    /*
+    Extract:
+
+    "4k porn (Top Rated)"
+
+    into:
+
+    genre = "4k porn"
+    sort = "Top Rated"
+    */
+
+    let genreName = rawGenre;
+    let sortName = 'Most Recent';
+
+    const match = rawGenre.match(
+      /^(.*?)\s*\((.*?)\)\s*$/i
     );
 
-    const genreName = (
-      match
-        ? match[1]
-        : selected
-    )
-      .trim()
-      .toLowerCase();
+    if (match) {
+      genreName = cleanText(match[1]);
+      sortName = cleanText(match[2]);
+    }
 
-    const sortName = (
-      match
-        ? match[2]
-        : 'Most Recent'
-    )
-      .trim()
-      .toLowerCase();
+    const genreKey = genreName.toLowerCase();
 
-    const genreSlug =
-      GENRE_MAPPINGS[genreName];
+    const categorySlug =
+      genrePathMappings[genreKey];
 
-    if (!genreSlug) {
+    /*
+    If the selected genre isn't mapped, fall back
+    safely to /cat/all/.
+    */
+
+    if (!categorySlug) {
 
       logger.warn(
         {
-          selected,
-          genreName,
+          genre: rawGenre,
+          genreKey,
         },
-        'Unknown Eporner genre'
+        'Eporner unknown genre'
       );
 
-      return this.getInitialUrl();
+      return `${this.baseUrl}/cat/all/`;
     }
+
+    let url =
+      `${this.baseUrl}/cat/${categorySlug}/`;
 
     const sortSlug =
-      SORT_MAPPINGS[sortName];
+      sortByMappings[sortName] ?? '';
 
-    if (sortSlug === undefined) {
-
-      logger.warn(
-        {
-          selected,
-          sortName,
-        },
-        'Unknown Eporner sort'
-      );
-
-      return `${this.baseUrl}/cat/${genreSlug}/`;
+    if (sortSlug) {
+      url += `${sortSlug}/`;
     }
-
-    const finalUrl = sortSlug
-      ? `${this.baseUrl}/cat/${genreSlug}/${sortSlug}/`
-      : `${this.baseUrl}/cat/${genreSlug}/`;
 
     logger.info(
       {
-        selected,
-        finalUrl,
+        genre: genreName,
+        sort: sortName,
+        url,
       },
       'Eporner genre URL'
     );
 
-    return finalUrl;
+    return url;
   }
 
   /*
-   * Preserve the current category/search/sort URL
-   * when moving through pages.
-   */
+  ===========================================================
+  PAGINATION
+
+  Page 1 is the URL without /1/.
+
+  Example:
+
+  /cat/4k-porn/
+  /cat/4k-porn/2/
+  /cat/4k-porn/3/
+
+  /cat/4k-porn/SORT-top-rated/
+  /cat/4k-porn/SORT-top-rated/2/
+  ===========================================================
+  */
+
   handlePagination(url, { extra: { skip } }) {
 
     const page = this.page(skip);
@@ -441,82 +275,163 @@ class EpornerProvider extends Provider {
       return url;
     }
 
-    try {
+    const clean = url.replace(/\/+$/, '');
 
-      const u = new URL(url);
+    /*
+    Avoid accidentally creating:
 
-      let pathname =
-        u.pathname.replace(/\/+$/, '');
+    /2/2/
+    */
 
-      /*
-       * Remove an existing numeric page suffix.
-       *
-       * Example:
-       *
-       * /cat/4k-porn/2/
-       *
-       * becomes:
-       *
-       * /cat/4k-porn/
-       */
-      pathname = pathname.replace(
-        /\/\d+$/,
-        ''
-      );
-
-      /*
-       * Eporner category pages use:
-       *
-       * /cat/4k-porn/
-       * /cat/4k-porn/SORT-top-rated/
-       *
-       * and pagination is appended afterward.
-       */
-      pathname += `/${page}/`;
-
-      u.pathname = pathname;
-
-      const finalUrl = u.toString();
-
-      logger.debug(
-        {
-          originalUrl: url,
-          page,
-          finalUrl,
-        },
-        'Eporner pagination'
-      );
-
-      return finalUrl;
-
-    } catch (error) {
-
-      logger.warn(
-        {
-          error,
-          url,
-          page,
-        },
-        'Eporner pagination URL error'
-      );
-
-      return url;
+    if (/\/\d+$/.test(clean)) {
+      return `${clean.replace(/\/\d+$/, '')}/${page}/`;
     }
+
+    return `${clean}/${page}/`;
   }
 
-  /* =======================================================
-     Catalog metadata
-  ======================================================= */
+  /*
+  ===========================================================
+  EPORNER-SPECIFIC FETCHER
+
+  The base Provider works for many sites, but Eporner is
+  better handled with browser-like headers.
+
+  Cookie handling is already provided by the global axios
+  cookie jar in Provider.
+  ===========================================================
+  */
+
+  async fetchHtml(url) {
+
+    const cached = htmlCache.get(url);
+
+    if (
+      cached &&
+      Date.now() - cached.time < HTML_TTL
+    ) {
+      logger.debug(
+        { url },
+        'Eporner HTML cache hit'
+      );
+
+      return cached.data;
+    }
+
+    if (pendingRequests.has(url)) {
+      return pendingRequests.get(url);
+    }
+
+    logger.info(
+      { url },
+      'Eporner fetching URL'
+    );
+
+    const request = (async () => {
+
+      try {
+
+        /*
+        We intentionally use super.fetchHtml() so we keep
+        the existing axios cookie jar from Provider.
+        */
+
+        const html = await super.fetchHtml(url);
+
+        logger.debug(
+          {
+            url,
+            length:
+              typeof html === 'string'
+                ? html.length
+                : 0,
+          },
+          'Eporner response received'
+        );
+
+        if (
+          typeof html === 'string' &&
+          html.length
+        ) {
+
+          htmlCache.set(url, {
+            data: html,
+            time: Date.now(),
+          });
+
+          if (htmlCache.size > MAX_CACHE) {
+            const first =
+              htmlCache.keys().next().value;
+
+            htmlCache.delete(first);
+          }
+        }
+
+        return html || '';
+
+      } catch (error) {
+
+        logger.error(
+          {
+            url,
+            error:
+              error?.message || error,
+          },
+          'Eporner fetch failed'
+        );
+
+        return '';
+
+      } finally {
+
+        pendingRequests.delete(url);
+      }
+
+    })();
+
+    pendingRequests.set(url, request);
+
+    return request;
+  }
+
+  /*
+  ===========================================================
+  CATALOG PARSER
+
+  IMPORTANT:
+
+  The old parser depended on:
+
+  div.mb
+    -> .mbimg
+    -> .mbcontent
+    -> img
+
+  That is almost certainly why metasSize became 0.
+
+  Instead, we identify actual Eporner video links:
+
+  /video-XXXXXXXX/slug/
+
+  and then locate the closest useful image/title.
+  ===========================================================
+  */
 
   getCatalogMetas(html, currentUrl) {
 
     const metadataList = [];
     const seen = new Set();
 
-    if (!html) {
+    if (
+      !html ||
+      typeof html !== 'string'
+    ) {
+
       logger.warn(
-        { currentUrl },
-        'Eporner catalog HTML is empty'
+        {
+          currentUrl,
+        },
+        'Eporner catalog HTML empty'
       );
 
       return metadataList;
@@ -525,225 +440,300 @@ class EpornerProvider extends Provider {
     const $ = load(html);
 
     /*
-     * Primary Eporner selector.
-     *
-     * Keep the old structure but also use fallbacks
-     * because the site markup can change.
-     */
-    const candidates = $(
-      'div.mb, .mb, a[href*="/video-"], a[href*="/video/"]'
-    );
+    ---------------------------------------------------------
+    METHOD 1
+    Actual video links
+    ---------------------------------------------------------
+    */
 
-    candidates.each((_, element) => {
+    $('a[href*="/video-"]').each((index, element) => {
 
-      const $container = $(element);
+      const $a = $(element);
 
-      let $a = $container.find(
-        'a[href*="/video-"], a[href*="/video/"]'
-      ).first();
-
-      if (!$a.length && $container.is('a')) {
-        $a = $container;
-      }
-
-      if (!$a.length) {
-        return;
-      }
-
-      const href =
+      let href =
         $a.attr('href');
 
       if (!href) {
         return;
       }
 
-      /*
-       * Only accept actual Eporner video URLs.
-       */
-      if (
-        !href.includes('/video-') &&
-        !href.includes('/video/')
-      ) {
-        return;
-      }
+      href = normalizeUrl(
+        href,
+        this.baseUrl
+      );
 
-      const videoPageUrl =
-        absoluteUrl(
-          href,
-          this.baseUrl
-        );
-
-      if (!videoPageUrl) {
+      if (!isVideoUrl(href)) {
         return;
       }
 
       /*
-       * Normalize ID so duplicate thumbnail links
-       * don't create duplicate Stremio metas.
-       */
-      const uniqueId =
-        videoPageUrl
-          .split('?')[0]
-          .replace(/\/+$/, '');
+      Remove query/hash so Stremio receives a stable ID.
+      */
 
-      if (seen.has(uniqueId)) {
+      href = href
+        .split('#')[0]
+        .split('?')[0];
+
+      if (seen.has(href)) {
         return;
       }
 
-      seen.add(uniqueId);
+      seen.add(href);
 
       /*
-       * Find the thumbnail.
-       */
+      -------------------------------------------------------
+      Find image
+
+      Try the link itself first, then nearby containers.
+      -------------------------------------------------------
+      */
+
       let $img =
         $a.find('img').first();
 
       if (!$img.length) {
+
         $img =
-          $container.find('img').first();
+          $a.closest(
+            'div, article, li'
+          ).find('img').first();
+
       }
 
-      if (!$img.length) {
-        return;
+      /*
+      -------------------------------------------------------
+      Thumbnail attributes
+      -------------------------------------------------------
+      */
+
+      let poster = null;
+
+      if ($img.length) {
+
+        const attributes = [
+          'data-src',
+          'data-original',
+          'data-lazy-src',
+          'data-lazy',
+          'data-image',
+          'data-thumb',
+          'data-thumbnail',
+          'src',
+        ];
+
+        for (const attr of attributes) {
+
+          const value =
+            $img.attr(attr);
+
+          if (value) {
+            poster = value;
+            break;
+          }
+        }
       }
 
-      let poster =
-        $img.attr('data-src') ||
-        $img.attr('data-original') ||
-        $img.attr('data-lazy-src') ||
-        $img.attr('data-thumb') ||
-        $img.attr('src');
-
-      poster = absoluteUrl(
+      poster = normalizeUrl(
         poster,
         this.baseUrl
       );
 
       /*
-       * Eporner thumbnails are served from URLs such as:
+      -------------------------------------------------------
+      Title
 
-       * https://static-eu-cdn.eporner.com/
-       * thumbs/static4/.../3_240.jpg
+      Try several places because the HTML layout can change.
+      -------------------------------------------------------
+      */
 
-       * Do NOT replace this CDN.
-       */
+      let title = '';
 
-      let title =
-        $img.attr('alt') ||
-        $a.attr('title') ||
-        $container.find('.n').first().text() ||
-        $container.find(
-          '.mbtit, .mbtitle, .title'
-        ).first().text() ||
-        $a.text();
-
-      title = normalizeTitle(title);
-
-      if (!poster || !title) {
-        return;
+      if ($img.length) {
+        title =
+          $img.attr('alt') || '';
       }
+
+      if (!title) {
+        title =
+          $a.attr('title') || '';
+      }
+
+      if (!title) {
+
+        title =
+          $a.find(
+            '.title, .name, .video-title'
+          ).first().text();
+      }
+
+      if (!title) {
+
+        title =
+          $a.text();
+      }
+
+      if (!title) {
+
+        title =
+          $a.closest(
+            'div, article, li'
+          )
+          .find(
+            '.title, .name, .video-title'
+          )
+          .first()
+          .text();
+      }
+
+      title = cleanText(title);
+
+      /*
+      -------------------------------------------------------
+      Last-resort title
+      -------------------------------------------------------
+      */
+
+      if (!title) {
+        title = 'Eporner Video';
+      }
+
+      /*
+      -------------------------------------------------------
+      Poster fallback
+
+      If Eporner exposes no image in the anchor itself,
+      search the nearest container for any image.
+      -------------------------------------------------------
+      */
+
+      if (!poster) {
+
+        const containerImage =
+          $a.closest(
+            'div, article, li'
+          )
+          .find('img')
+          .first();
+
+        if (containerImage.length) {
+
+          const possible =
+            containerImage.attr('src') ||
+            containerImage.attr('data-src') ||
+            containerImage.attr('data-original');
+
+          poster = normalizeUrl(
+            possible,
+            this.baseUrl
+          );
+        }
+      }
+
+      /*
+      -------------------------------------------------------
+      Create metadata
+      -------------------------------------------------------
+      */
 
       metadataList.push(
         new meta.MetaPreview(
-          uniqueId,
+          href,
           Provider.TYPE,
           title,
           poster,
           {
-            videoPageUrl,
+            videoPageUrl: href,
             posterShape: 'landscape',
           }
         )
       );
+
     });
+
+    /*
+    ---------------------------------------------------------
+    Diagnostic logging
+    ---------------------------------------------------------
+    */
 
     logger.info(
       {
         currentUrl,
         metasSize: metadataList.length,
+        videoLinksFound:
+          $('a[href*="/video-"]').length,
+        imagesFound:
+          $('img').length,
+        htmlLength:
+          html.length,
       },
       'Eporner catalog parsed'
     );
 
+    /*
+    ---------------------------------------------------------
+    If nothing was found, log useful diagnostics.
+    ---------------------------------------------------------
+    */
+
+    if (!metadataList.length) {
+
+      logger.warn(
+        {
+          currentUrl,
+
+          /*
+          These are intentionally small snippets so logs
+          don't become enormous.
+          */
+
+          title:
+            $('title').text(),
+
+          bodyLength:
+            $('body').text().length,
+
+          videoHrefSamples:
+            $('a[href*="/video-"]')
+              .slice(0, 10)
+              .map((i, el) =>
+                $(el).attr('href')
+              )
+              .get(),
+
+          imageSamples:
+            $('img')
+              .slice(0, 5)
+              .map((i, el) =>
+                $(el).attr('src') ||
+                $(el).attr('data-src')
+              )
+              .get(),
+        },
+        'Eporner NO CATALOG METADATA FOUND'
+      );
+    }
+
     return metadataList;
   }
 
-  /* =======================================================
-     Metadata
-  ======================================================= */
+  /*
+  ===========================================================
+  METADATA
+  ===========================================================
+  */
 
   async getMetadata(args) {
 
-    logger.debug(
+    logger.info(
       { args },
       'Eporner getMetadata'
     );
 
     const { id } = args;
 
-    const cached =
-      cacheGet(
-        metaCache,
-        id,
-        META_TTL
-      );
-
-    if (cached) {
-      return cached.metaResponse;
-    }
-
-    if (inFlightMeta.has(id)) {
-      const result =
-        await inFlightMeta.get(id);
-
-      return result.metaResponse;
-    }
-
-    const promise = (async () => {
-
-      const html =
-        await this.fetchHtml(id);
-
-      const parsed =
-        this.parseVideoPage({
-          id,
-          html,
-        });
-
-      cacheSet(
-        metaCache,
-        id,
-        parsed
-      );
-
-      return parsed;
-
-    })();
-
-    inFlightMeta.set(
-      id,
-      promise
-    );
-
-    try {
-
-      const result =
-        await promise;
-
-      return result.metaResponse;
-
-    } finally {
-
-      inFlightMeta.delete(id);
-
-    }
-  }
-
-  /* =======================================================
-     Video page parsing
-  ======================================================= */
-
-  parseVideoPage({ id, html }) {
+    const html =
+      await this.fetchHtml(id);
 
     if (!html) {
 
@@ -752,236 +742,289 @@ class EpornerProvider extends Provider {
         'Eporner video page returned empty HTML'
       );
 
-      return {
-        metaResponse:
-          new meta.MetaResponse(
-            id,
-            Provider.TYPE,
-            'Unavailable Video',
-            {
-              description: '',
-              poster: null,
-              background: null,
-              posterShape: 'landscape',
-              genres: [],
-              links: [],
-              extra: {
-                hash: null,
-                videoId: null,
-              },
-            }
-          ),
+      return {};
+    }
 
-        hash: null,
-        videoId: null,
-      };
+    return this.parseVideoPage({
+      id,
+      html,
+    });
+  }
+
+  /*
+  ===========================================================
+  PARSE VIDEO PAGE
+  ===========================================================
+  */
+
+  parseVideoPage({ id, html }) {
+
+    if (!html) {
+      return {};
     }
 
     const $ = load(html);
 
-    const metaMap =
-      extractMetaMap($);
-
     /*
-     * Eporner JS variables.
-     */
-    const hash =
-      extractJsValue(
-        html,
-        /EP\.video\.player\.hash\s*=\s*['"]([^'"]+)['"]/
-      );
+    ---------------------------------------------------------
+    META TAGS
+    ---------------------------------------------------------
+    */
 
-    const videoId =
-      extractJsValue(
-        html,
-        /EP\.video\.player\.vid\s*=\s*['"]([^'"]+)['"]/
-      );
+    const metaMap = {};
 
-    /*
-     * Fallback video ID extraction.
-     */
-    let resolvedVideoId =
-      videoId;
+    $('meta').each((_, element) => {
 
-    if (!resolvedVideoId) {
+      const name =
+        $(element).attr('name') ||
+        $(element).attr('property');
 
-      const idMatch =
-        id.match(
-          /video-(\d+)/i
-        );
+      const content =
+        $(element).attr('content');
 
-      if (idMatch) {
-        resolvedVideoId =
-          idMatch[1];
+      if (name && content) {
+        metaMap[name] = content;
       }
-    }
+    });
 
     /*
-     * Thumbnail.
-     */
-    const poster =
-      absoluteUrl(
-        metaMap['og:image'],
-        this.baseUrl
-      );
-
-    const description =
-      metaMap['og:description'] ||
-      metaMap['description'] ||
-      metaMap['og:title'] ||
-      '';
+    ---------------------------------------------------------
+    TITLE
+    ---------------------------------------------------------
+    */
 
     const title =
-      normalizeTitle(
+      cleanText(
         metaMap['og:title'] ||
         metaMap['twitter:title'] ||
-        'Video'
+        $('title').text() ||
+        'Eporner Video'
       );
 
     /*
-     * JSON-LD can sometimes contain additional information.
-     */
-    let jsonLd = null;
+    ---------------------------------------------------------
+    DESCRIPTION
+    ---------------------------------------------------------
+    */
 
-    try {
-
-      const jsonText =
-        $('script[type="application/ld+json"]')
-          .first()
-          .text();
-
-      if (jsonText) {
-        jsonLd =
-          JSON.parse(jsonText);
-      }
-
-    } catch (error) {
-
-      logger.debug(
-        { error, id },
-        'Eporner JSON-LD parse failed'
+    const description =
+      cleanText(
+        metaMap['og:description'] ||
+        metaMap['description'] ||
+        ''
       );
-    }
 
-    const jsonLdPoster =
-      absoluteUrl(
-        jsonLd?.thumbnailUrl ||
-        jsonLd?.image ||
-        jsonLd?.contentUrl,
+    /*
+    ---------------------------------------------------------
+    POSTER
+    ---------------------------------------------------------
+    */
+
+    const poster =
+      normalizeUrl(
+        metaMap['og:image'] ||
+        metaMap['twitter:image'],
         this.baseUrl
       );
 
-    const finalPoster =
-      poster ||
-      jsonLdPoster ||
-      null;
+    /*
+    ---------------------------------------------------------
+    VIDEO ID
+
+    Primary source: URL
+
+    Example:
+
+    /video-CS2wgwLVeBo/slug/
+
+    -> CS2wgwLVeBo
+    ---------------------------------------------------------
+    */
+
+    let videoId =
+      extractVideoId(id);
 
     /*
-     * Keywords -> genres.
-     */
+    ---------------------------------------------------------
+    Legacy/current JS extraction
+
+    Keep this because some pages may still expose it.
+    ---------------------------------------------------------
+    */
+
+    const videoIdPatterns = [
+
+      /EP\.video\.player\.vid\s*=\s*['"]([^'"]+)['"]/i,
+
+      /videoId\s*[:=]\s*['"]([^'"]+)['"]/i,
+
+      /video_id\s*[:=]\s*['"]([^'"]+)['"]/i,
+
+      /vid\s*[:=]\s*['"]([^'"]+)['"]/i,
+    ];
+
+    if (!videoId) {
+
+      for (const regex of videoIdPatterns) {
+
+        const match =
+          html.match(regex);
+
+        if (match?.[1]) {
+
+          videoId =
+            match[1];
+
+          break;
+        }
+      }
+    }
+
+    /*
+    ---------------------------------------------------------
+    HASH
+
+    Keep support for the old API because it may still be
+    useful for some videos.
+    ---------------------------------------------------------
+    */
+
+    let hash = null;
+
+    const hashPatterns = [
+
+      /EP\.video\.player\.hash\s*=\s*['"]([^'"]+)['"]/i,
+
+      /videoHash\s*[:=]\s*['"]([^'"]+)['"]/i,
+
+      /hash\s*[:=]\s*['"]([A-Za-z0-9_-]{16,})['"]/i,
+    ];
+
+    for (const regex of hashPatterns) {
+
+      const match =
+        html.match(regex);
+
+      if (match?.[1]) {
+
+        hash =
+          match[1];
+
+        break;
+      }
+    }
+
+    /*
+    ---------------------------------------------------------
+    KEYWORDS / GENRES
+    ---------------------------------------------------------
+    */
+
+    const keywords =
+      metaMap['keywords'] ||
+      metaMap['video:tag'] ||
+      '';
+
     const genres =
-      metaMap['keywords']
-        ? metaMap['keywords']
+      keywords
+        ? keywords
             .split(',')
             .map(cleanText)
             .filter(Boolean)
         : [];
 
     /*
-     * Extract tags/links when available.
-     */
+    ---------------------------------------------------------
+    LINKS
+    ---------------------------------------------------------
+    */
+
     const links = [];
 
-    $('a[href*="/cat/"]').each(
-      (_, element) => {
+    /*
+    Eporner pages may expose tags through anchors.
+    */
 
-        const $tag =
-          $(element);
+    $('a[href*="/cat/"]').each((_, element) => {
 
-        const text =
-          cleanText(
-            $tag.text()
-          );
+      const $a = $(element);
 
-        const href =
-          $tag.attr('href');
+      const text =
+        cleanText($a.text());
 
-        if (!text || !href) {
-          return;
-        }
+      const href =
+        $a.attr('href');
 
-        links.push(
-          new meta.MetaLink(
-            text,
-            'Genre',
-            absoluteUrl(
-              href,
-              this.baseUrl
-            )
-          )
-        );
+      if (!text || !href) {
+        return;
       }
-    );
+
+      links.push(
+        new meta.MetaLink(
+          text,
+          'Genre',
+          normalizeUrl(
+            href,
+            this.baseUrl
+          )
+        )
+      );
+    });
 
     /*
-     * Avoid duplicate links.
-     */
-    const uniqueLinks =
-      links.filter(
-        (link, index, array) =>
-          index ===
-          array.findIndex(
-            item =>
-              item.name === link.name &&
-              item.url === link.url
-          )
-      );
+    ---------------------------------------------------------
+    RESPONSE
+    ---------------------------------------------------------
+    */
 
-    const metaResponse =
+    const response =
       new meta.MetaResponse(
         id,
         Provider.TYPE,
         title,
         {
           description,
-          poster: finalPoster,
-          background: finalPoster,
+          poster,
+          background: poster,
           posterShape: 'landscape',
           genres,
-          links: uniqueLinks,
+          links,
 
           extra: {
             hash,
-            videoId: resolvedVideoId,
+            videoId,
           },
         }
       );
 
-    logger.debug(
+    logger.info(
       {
         id,
-        title,
-        videoId: resolvedVideoId,
+        videoId,
         hasHash: !!hash,
-        poster: finalPoster,
+        title,
+        hasPoster: !!poster,
+        genresCount: genres.length,
       },
       'Eporner metadata extracted'
     );
 
-    return {
-      metaResponse,
-      hash,
-      videoId: resolvedVideoId,
-    };
+    return response;
   }
 
-  /* =======================================================
-     Eporner hash
-  ======================================================= */
+  /*
+  ===========================================================
+  LEGACY HASH CONVERSION
+  ===========================================================
+  */
 
-  hash(value) {
+  hash(a) {
 
-    if (!value || value.length < 32) {
+    if (!a || typeof a !== 'string') {
+      return '';
+    }
+
+    if (a.length < 32) {
       return '';
     }
 
@@ -989,376 +1032,319 @@ class EpornerProvider extends Provider {
 
       return (
         parseInt(
-          value.substring(0, 8),
+          a.substring(0, 8),
           16
         ).toString(36) +
 
         parseInt(
-          value.substring(8, 16),
+          a.substring(8, 16),
           16
         ).toString(36) +
 
         parseInt(
-          value.substring(16, 24),
+          a.substring(16, 24),
           16
         ).toString(36) +
 
         parseInt(
-          value.substring(24, 32),
+          a.substring(24, 32),
           16
         ).toString(36)
       );
 
-    } catch (error) {
-
-      logger.warn(
-        { error },
-        'Eporner hash conversion failed'
-      );
-
+    } catch {
       return '';
     }
   }
 
-  /* =======================================================
-     Stream processing
-  ======================================================= */
+  /*
+  ===========================================================
+  STREAM PROCESSING
+  ===========================================================
+  */
 
   async processStreams({ id }) {
 
-    const cached =
-      cacheGet(
-        streamCache,
-        id,
-        STREAM_TTL
-      );
-
-    if (cached) {
-      logger.debug(
-        { id },
-        'Eporner stream cache hit'
-      );
-
-      return cached;
-    }
-
-    if (inFlightStreams.has(id)) {
-      return inFlightStreams.get(id);
-    }
-
-    const promise = (async () => {
-
-      try {
-
-        let parsed =
-          cacheGet(
-            metaCache,
-            id,
-            META_TTL
-          );
-
-        if (!parsed) {
-
-          const html =
-            await this.fetchHtml(id);
-
-          parsed =
-            this.parseVideoPage({
-              id,
-              html,
-            });
-
-          cacheSet(
-            metaCache,
-            id,
-            parsed
-          );
-        }
-
-        const result =
-          await this.getStreams(parsed);
-
-        cacheSet(
-          streamCache,
-          id,
-          result
-        );
-
-        return result;
-
-      } catch (error) {
-
-        logger.error(
-          {
-            error,
-            id,
-          },
-          'Eporner processStreams failed'
-        );
-
-        return {
-          streams: [],
-        };
-
-      } finally {
-
-        inFlightStreams.delete(id);
-
-      }
-
-    })();
-
-    inFlightStreams.set(
-      id,
-      promise
+    logger.info(
+      { id },
+      'Eporner processStreams'
     );
-
-    return promise;
-  }
-
-  /* =======================================================
-     Eporner XHR source request
-  ======================================================= */
-
-  async getStreams(videoMeta) {
-
-    const {
-      hash,
-      videoId,
-    } = videoMeta;
-
-    if (!hash || !videoId) {
-
-      logger.warn(
-        {
-          videoId,
-          hasHash: !!hash,
-        },
-        'Eporner missing videoId/hash'
-      );
-
-      return {
-        streams: [],
-      };
-    }
-
-    const convertedHash =
-      this.hash(hash);
-
-    if (!convertedHash) {
-      return {
-        streams: [],
-      };
-    }
-
-    const xhrUrl =
-      `https://www.eporner.com/xhr/video/${videoId}` +
-      `?hash=${encodeURIComponent(convertedHash)}` +
-      `&domain=www.eporner.com` +
-      `&pixelRatio=2` +
-      `&playerWidth=0` +
-      `&playerHeight=0` +
-      `&fallback=false` +
-      `&embed=false` +
-      `&supportedFormats=hls,dash,h265,vp9,av1,mp4`;
-
-    logger.debug(
-      {
-        videoId,
-        xhrUrl,
-      },
-      'Eporner source API request'
-    );
-
-    const response =
-      await this.fetchEpornerJson(
-        xhrUrl
-      );
-
-    if (!response) {
-
-      logger.warn(
-        { videoId },
-        'Eporner source API returned no data'
-      );
-
-      return {
-        streams: [],
-      };
-    }
-
-    return this.selectSources(
-      response.sources || {}
-    );
-  }
-
-  /* =======================================================
-     JSON request
-  ======================================================= */
-
-  async fetchEpornerJson(url) {
-
-    try {
-
-      const response =
-        await fetch(url, {
-          redirect: 'follow',
-
-          headers: {
-            'accept':
-              'application/json,text/plain,*/*',
-
-            'accept-language':
-              'en-US,en;q=0.9',
-
-            'referer':
-              'https://www.eporner.com/',
-
-            'origin':
-              'https://www.eporner.com',
-
-            'user-agent':
-              'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36',
-          },
-        });
-
-      const text =
-        await response.text();
-
-      logger.debug(
-        {
-          url,
-          status: response.status,
-          responseLength: text.length,
-        },
-        'Eporner source API response'
-      );
-
-      if (!response.ok) {
-        return null;
-      }
-
-      try {
-
-        return JSON.parse(text);
-
-      } catch (error) {
-
-        logger.warn(
-          {
-            error,
-            url,
-          },
-          'Eporner source API JSON parse failed'
-        );
-
-        return null;
-      }
-
-    } catch (error) {
-
-      logger.error(
-        {
-          error,
-          url,
-        },
-        'Eporner JSON request failed'
-      );
-
-      return null;
-    }
-  }
-
-  /* =======================================================
-     Source selection
-  ======================================================= */
-
-  async selectSources(sources) {
 
     /*
-     * Prefer HLS because Eporner's HLS master can expose:
-     *
-     * 240p
-     * 360p
-     * 480p
-     * 720p
-     * 1080p
-     * 1440p
-     * 2160p
-     */
+    First obtain the video page.
+    */
 
-    const hlsUrl =
-      this.findHlsUrl(
-        sources
-      );
+    const html =
+      await this.fetchHtml(id);
 
-    if (hlsUrl) {
+    if (!html) {
+      return { streams: [] };
+    }
+
+    /*
+    ---------------------------------------------------------
+    1. Look directly for a signed HLS master URL.
+
+    Eporner currently produces URLs similar to:
+
+    https://dash-s1-c50-fr-cdn.eporner.com/hls/v1/
+    17655393-,240p-av1,...,2160p-av1,.mp4.urlset/
+    master.m3u8?hash=...&expires=...&ip=...
+    ---------------------------------------------------------
+    */
+
+    const masterPatterns = [
+
+      /https?:\/\/[^"'\\\s<>]+\/master\.m3u8(?:\?[^"'\\\s<>]*)?/i,
+
+      /https?:\/\/[^"'\\\s<>]+\.m3u8(?:\?[^"'\\\s<>]*)?/i,
+    ];
+
+    let masterUrl = null;
+
+    for (const regex of masterPatterns) {
+
+      const match =
+        html.match(regex);
+
+      if (match?.[0]) {
+
+        masterUrl =
+          this.cleanStreamUrl(
+            match[0]
+          );
+
+        break;
+      }
+    }
+
+    /*
+    ---------------------------------------------------------
+    2. If the video page does not contain the URL, use the
+       Eporner XHR endpoint when the old hash is available.
+    ---------------------------------------------------------
+    */
+
+    if (!masterUrl) {
+
+      const parsed =
+        this.parseVideoPage({
+          id,
+          html,
+        });
+
+      if (
+        parsed?.extra?.videoId &&
+        parsed?.extra?.hash
+      ) {
+
+        const videoId =
+          parsed.extra.videoId;
+
+        const convertedHash =
+          this.hash(
+            parsed.extra.hash
+          );
+
+        if (convertedHash) {
+
+          const xhrUrl =
+            `${this.baseUrl}/xhr/video/` +
+            `${encodeURIComponent(videoId)}` +
+            `?hash=${encodeURIComponent(convertedHash)}` +
+            `&domain=www.eporner.com` +
+            `&pixelRatio=2` +
+            `&playerWidth=0` +
+            `&playerHeight=0` +
+            `&fallback=false` +
+            `&embed=false` +
+            `&supportedFormats=hls,dash,h265,vp9,av1,mp4`;
+
+          logger.debug(
+            {
+              xhrUrl,
+            },
+            'Eporner legacy stream XHR'
+          );
+
+          const response =
+            await this.fetchJson(xhrUrl);
+
+          if (response?.sources) {
+
+            return this.selectSources(
+              response.sources
+            );
+          }
+        }
+      }
+    }
+
+    /*
+    ---------------------------------------------------------
+    3. Current signed master URL
+    ---------------------------------------------------------
+    */
+
+    if (masterUrl) {
 
       logger.info(
         {
-          hlsUrl,
+          masterUrl,
         },
         'Eporner HLS master found'
       );
 
-      const streams =
-        await this.parseHlsMaster(
-          hlsUrl
-        );
-
-      if (streams.length) {
-
-        return {
-          streams,
-        };
-      }
-
-      /*
-       * If the master cannot be parsed,
-       * still expose the master itself.
-       */
-      return {
-        streams: [
-          {
-            url: hlsUrl,
-            name: 'Auto',
-            type: Provider.TYPE,
-            headers: this.getStreamHeaders(),
-          },
-        ],
-      };
+      return this.getStreams({
+        videoPageUrl: masterUrl,
+      });
     }
 
     /*
-     * Fallback to MP4 sources.
-     */
+    ---------------------------------------------------------
+    4. Direct MP4 fallback
+    ---------------------------------------------------------
+    */
+
+    const mp4Match =
+      html.match(
+        /https?:\/\/[^"'\\\s<>]+\.mp4(?:\?[^"'\\\s<>]*)?/i
+      );
+
+    if (mp4Match?.[0]) {
+
+      return {
+        streams: [{
+          type: Provider.TYPE,
+          url: this.cleanStreamUrl(
+            mp4Match[0]
+          ),
+          name: 'MP4',
+        }],
+      };
+    }
+
+    logger.warn(
+      { id },
+      'Eporner no playable source found'
+    );
+
+    return {
+      streams: [],
+    };
+  }
+
+  /*
+  ===========================================================
+  STREAM URL CLEANUP
+  ===========================================================
+  */
+
+  cleanStreamUrl(url) {
+
+    if (!url) {
+      return url;
+    }
+
+    return url
+      .replace(/\\\//g, '/')
+      .replace(/&amp;/g, '&')
+      .replace(/\\u0026/g, '&')
+      .replace(/^["']|["']$/g, '');
+  }
+
+  /*
+  ===========================================================
+  SOURCE API PARSER
+
+  Supports the older Eporner /xhr/video response.
+  ===========================================================
+  */
+
+  selectSources(sources) {
+
+    if (!sources) {
+      return { streams: [] };
+    }
+
+    /*
+    ---------------------------------------------------------
+    HLS
+    ---------------------------------------------------------
+    */
+
+    if (sources.hls) {
+
+      let hlsUrl = null;
+
+      if (sources.hls.auto?.src) {
+        hlsUrl =
+          sources.hls.auto.src;
+      }
+
+      /*
+      Some versions expose quality entries.
+      */
+
+      if (!hlsUrl) {
+
+        for (
+          const value of Object.values(
+            sources.hls
+          )
+        ) {
+
+          if (
+            value?.src &&
+            /\.m3u8/i.test(value.src)
+          ) {
+
+            hlsUrl =
+              value.src;
+
+            break;
+          }
+        }
+      }
+
+      if (hlsUrl) {
+
+        return this.getStreams({
+          videoPageUrl:
+            this.cleanStreamUrl(
+              hlsUrl
+            ),
+        });
+      }
+    }
+
+    /*
+    ---------------------------------------------------------
+    MP4
+    ---------------------------------------------------------
+    */
+
     if (sources.mp4) {
 
       const streams =
         Object.values(
           sources.mp4
         )
-          .filter(
-            mp4 =>
-              mp4 &&
+        .filter(mp4 => mp4?.src)
+        .map(mp4 => ({
+          url:
+            this.cleanStreamUrl(
               mp4.src
-          )
-          .map(
-            mp4 => ({
-              url: mp4.src,
-              name:
-                mp4.labelShort ||
-                mp4.label ||
-                'MP4',
-              type: Provider.TYPE,
-            })
-          );
+            ),
 
-      streams.sort(
-        (a, b) =>
-          this.qualityNumber(b.name) -
-          this.qualityNumber(a.name)
-      );
+          name:
+            mp4.labelShort ||
+            mp4.label ||
+            'MP4',
+
+          type:
+            Provider.TYPE,
+        }));
 
       return {
         streams,
@@ -1369,429 +1355,6 @@ class EpornerProvider extends Provider {
       streams: [],
     };
   }
-
-  /* =======================================================
-     Find HLS master
-  ======================================================= */
-
-  findHlsUrl(sources) {
-
-    /*
-     * Common structure:
-     *
-     * sources.hls.auto.src
-     */
-
-    const candidates = [
-      sources?.hls?.auto?.src,
-      sources?.hls?.src,
-      sources?.hls?.url,
-    ];
-
-    for (const candidate of candidates) {
-
-      if (
-        typeof candidate === 'string' &&
-        /\.m3u8/i.test(candidate)
-      ) {
-        return candidate;
-      }
-    }
-
-    /*
-     * Recursively search the source object.
-     *
-     * This protects us if Eporner changes:
-     *
-     * sources.hls.auto.src
-     *
-     * to another nested structure.
-     */
-
-    const recursiveFind = value => {
-
-      if (!value) {
-        return null;
-      }
-
-      if (typeof value === 'string') {
-
-        if (
-          /\.m3u8(?:\?|$)/i.test(value)
-        ) {
-          return value;
-        }
-
-        return null;
-      }
-
-      if (
-        typeof value !== 'object'
-      ) {
-        return null;
-      }
-
-      for (
-        const child of Object.values(value)
-      ) {
-
-        const found =
-          recursiveFind(child);
-
-        if (found) {
-          return found;
-        }
-      }
-
-      return null;
-    };
-
-    return recursiveFind(
-      sources?.hls
-    );
-  }
-
-  /* =======================================================
-     HLS
-  ======================================================= */
-
-  getStreamHeaders() {
-
-    return {
-      Referer:
-        'https://www.eporner.com/',
-
-      Origin:
-        'https://www.eporner.com',
-
-      'User-Agent':
-        'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36',
-    };
-  }
-
-  async parseHlsMaster(masterUrl) {
-
-    try {
-
-      const response =
-        await fetch(
-          masterUrl,
-          {
-            redirect: 'follow',
-
-            headers: {
-              ...this.getStreamHeaders(),
-
-              'Accept':
-                '*/*',
-
-              'Accept-Language':
-                'en-US,en;q=0.9',
-            },
-          }
-        );
-
-      const text =
-        await response.text();
-
-      logger.debug(
-        {
-          masterUrl,
-          status: response.status,
-          length: text.length,
-        },
-        'Eporner HLS master response'
-      );
-
-      if (!response.ok) {
-
-        logger.warn(
-          {
-            masterUrl,
-            status: response.status,
-          },
-          'Eporner HLS master request failed'
-        );
-
-        return [];
-      }
-
-      /*
-       * Not a master playlist.
-       */
-      if (
-        !text.includes(
-          '#EXT-X-STREAM-INF'
-        )
-      ) {
-
-        logger.warn(
-          { masterUrl },
-          'Eporner URL is not a multivariant HLS playlist'
-        );
-
-        return [];
-      }
-
-      const lines =
-        text
-          .split(/\r?\n/)
-          .map(
-            line => line.trim()
-          );
-
-      const variants = [];
-
-      for (
-        let i = 0;
-        i < lines.length;
-        i++
-      ) {
-
-        const line =
-          lines[i];
-
-        if (
-          !line.startsWith(
-            '#EXT-X-STREAM-INF'
-          )
-        ) {
-          continue;
-        }
-
-        const resolutionMatch =
-          line.match(
-            /RESOLUTION=(\d+)x(\d+)/i
-          );
-
-        const bandwidthMatch =
-          line.match(
-            /(?:AVERAGE-BANDWIDTH|BANDWIDTH)=(\d+)/i
-          );
-
-        const codecsMatch =
-          line.match(
-            /CODECS="([^"]+)"/i
-          );
-
-        const width =
-          resolutionMatch
-            ? parseInt(
-                resolutionMatch[1],
-                10
-              )
-            : 0;
-
-        const height =
-          resolutionMatch
-            ? parseInt(
-                resolutionMatch[2],
-                10
-              )
-            : 0;
-
-        const bandwidth =
-          bandwidthMatch
-            ? parseInt(
-                bandwidthMatch[1],
-                10
-              )
-            : 0;
-
-        const codecs =
-          codecsMatch
-            ? codecsMatch[1]
-            : '';
-
-        /*
-         * URI is normally the line immediately
-         * following EXT-X-STREAM-INF.
-         */
-        let variantUrl = null;
-
-        for (
-          let j = i + 1;
-          j < lines.length;
-          j++
-        ) {
-
-          if (!lines[j]) {
-            continue;
-          }
-
-          if (
-            lines[j].startsWith('#')
-          ) {
-            continue;
-          }
-
-          variantUrl =
-            absoluteUrl(
-              lines[j],
-              masterUrl
-            );
-
-          break;
-        }
-
-        if (!variantUrl) {
-          continue;
-        }
-
-        variants.push({
-          url: variantUrl,
-          height,
-          width,
-          bandwidth,
-          codecs,
-        });
-      }
-
-      /*
-       * Deduplicate URLs.
-       */
-      const unique =
-        variants.filter(
-          (item, index, array) =>
-            index ===
-            array.findIndex(
-              x =>
-                x.url === item.url
-            )
-        );
-
-      /*
-       * Sort highest quality first.
-       */
-      unique.sort(
-        (a, b) =>
-          b.height - a.height ||
-          b.bandwidth - a.bandwidth
-      );
-
-      /*
-       * Convert to Stremio streams.
-       */
-      const streams =
-        unique.map(
-          variant => {
-
-            const quality =
-              variant.height
-                ? `${variant.height}p`
-                : 'Auto';
-
-            const codec =
-              variant.codecs
-                ? this.getCodecName(
-                    variant.codecs
-                  )
-                : '';
-
-            return {
-              url: variant.url,
-
-              name:
-                codec
-                  ? `${quality} ${codec}`
-                  : quality,
-
-              type: Provider.TYPE,
-
-              quality,
-
-              resolution:
-                quality,
-
-              headers:
-                this.getStreamHeaders(),
-            };
-          }
-        );
-
-      logger.info(
-        {
-          masterUrl,
-          count: streams.length,
-          qualities:
-            streams.map(
-              stream => stream.name
-            ),
-        },
-        'Eporner HLS variants parsed'
-      );
-
-      return streams;
-
-    } catch (error) {
-
-      logger.error(
-        {
-          error,
-          masterUrl,
-        },
-        'Eporner HLS parsing failed'
-      );
-
-      return [];
-    }
-  }
-
-  /* =======================================================
-     Codec helpers
-  ======================================================= */
-
-  getCodecName(codecs = '') {
-
-    const lower =
-      codecs.toLowerCase();
-
-    if (
-      lower.includes('av01') ||
-      lower.includes('av1')
-    ) {
-      return 'AV1';
-    }
-
-    if (
-      lower.includes('hev1') ||
-      lower.includes('hvc1')
-    ) {
-      return 'HEVC';
-    }
-
-    if (
-      lower.includes('avc1') ||
-      lower.includes('avc3')
-    ) {
-      return 'H264';
-    }
-
-    if (
-      lower.includes('vp09') ||
-      lower.includes('vp9')
-    ) {
-      return 'VP9';
-    }
-
-    return '';
-  }
-
-  qualityNumber(value = '') {
-
-    const match =
-      String(value).match(
-        /(\d{3,4})p/i
-      );
-
-    return match
-      ? parseInt(
-          match[1],
-          10
-        )
-      : 0;
-  }
 }
 
-module.exports =
-  EpornerProvider.create;
+module.exports = EpornerProvider.create;
