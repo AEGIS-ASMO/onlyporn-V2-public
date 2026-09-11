@@ -1,5 +1,6 @@
 const shuffle = require('fisher-yates');
 const porntrexCatalog = require('./porntrex');
+const xhamsterCatalogs = require('./xhamster');
 const { catalogs: epornerCatalogs } = require('./eporner');
 const xvideosCatalog = require('./xvideos.json');
 const xnxxCatalog = require('./xnxx.json');
@@ -11,6 +12,7 @@ function randomize(catalogs) {
 
 const catalogNames = [
   'porntrex',
+  'xhamster',
   'eporner',
   'xvideos',
   'xnxx',
@@ -18,6 +20,7 @@ const catalogNames = [
 
 const catalogs = [
   ...epornerCatalogs,
+  ...xhamsterCatalogs,
   porntrexCatalog,
   xvideosCatalog,
   xnxxCatalog
