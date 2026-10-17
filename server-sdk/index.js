@@ -1,4 +1,5 @@
 const express = require('express');
+const open = require('opn');
 const fs = require('fs');
 const path = require('path');
 const landingTemplate = require('stremio-addon-sdk/src/landingTemplate');

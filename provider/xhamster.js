@@ -15,20 +15,19 @@ const CATALOG_TTL = 1000 * 60 * 3;
 
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
-async function fetchWithRetry(instance, url, retries = 3) {
-  for (let i = 0; i < retries; i++) {
-    try {
-      return await instance(url);
-    } catch (err) {
-      if (err.response?.status === 429) {
-        logger.debug(`429 retry (${i + 1})`);
-        await delay(2000 * (i + 1));
-      } else {
-        throw err;
-      }
-    }
-  }
-  throw new Error('Max retries reached');
+function isRetryableError(error) {
+  const status = error?.response?.status;
+  if ([408, 425, 429, 500, 502, 503, 504, 520, 522, 523, 524].includes(status)) return true;
+  return !error?.response && ['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'ECONNABORTED', 'ERR_NETWORK'].includes(error?.code);
+}
+
+function isUsablePayload(url, body) {
+  if (typeof body !== 'string' || !body.trim()) return false;
+  let pathname = '';
+  try { pathname = new URL(url).pathname; } catch {}
+  // Playlist fetches legitimately return text rather than HTML.
+  if (/\.m3u8$/i.test(pathname)) return body.includes('#EXTM3U');
+  return body.length > 1000;
 }
 
 const pathMappings = {
@@ -77,24 +76,65 @@ getMode(catalogId = '') {
         return cached.data;
       }
 
-      const html = await fetchWithRetry(
-        (u) => super.fetchHtml(u, {
-          headers: {
-            'User-Agent': 'Mozilla/5.0',
-            'Accept': 'text/html',
-            'Referer': 'https://xhamster.com/',
-            'Cookie': 'x_content_preference_index=straight; parental-control=yes'
-          }
-        }),
-        url
-      );
+      // xHamster may serve the canonical site on either apex or www. Try the
+      // requested URL first, then the equivalent hostname if transient failures persist.
+      const candidates = [url];
+      try {
+        const parsed = new URL(url);
+        if (parsed.hostname === 'xhamster.com') {
+          parsed.hostname = 'www.xhamster.com';
+          candidates.push(parsed.href);
+        } else if (parsed.hostname === 'www.xhamster.com') {
+          parsed.hostname = 'xhamster.com';
+          candidates.push(parsed.href);
+        }
+      } catch {
+        return '';
+      }
 
-      htmlCache.set(url, { data: html, time: Date.now() });
-      return html;
+      for (const candidate of [...new Set(candidates)]) {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          let html = '';
+          try {
+            const origin = new URL(candidate).origin;
+            html = await super.fetchHtml(candidate, {
+              throwOnError: true,
+              timeout: 18000,
+              headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+                'Accept-Language': 'en-US,en;q=0.9',
+                'Referer': `${origin}/`,
+                'Cookie': 'x_content_preference_index=straight; parental-control=yes',
+              },
+            });
+          } catch (error) {
+            logger.debug({
+              provider: 'xhamster',
+              attempt: attempt + 1,
+              status: error.response?.status,
+              code: error.code,
+            }, 'xHamster request attempt failed');
+            if (!isRetryableError(error) || attempt === 2) break;
+            await delay(500 * (attempt + 1));
+            continue;
+          }
+
+          if (isUsablePayload(candidate, html)) {
+            htmlCache.set(url, { data: html, time: Date.now() });
+            return html;
+          }
+
+          // Empty/blocked HTML is not cached; a later request can recover.
+          if (attempt < 2) await delay(500 * (attempt + 1));
+        }
+      }
+
+      logger.warn({ provider: 'xhamster', url: (() => { try { const u = new URL(url); return `${u.origin}${u.pathname}`; } catch { return 'invalid-url'; } })() }, 'Catalog fetch failed after retries and hostname fallback');
+      return '';
     })();
 
     inFlight.set(url, promise);
-
     try {
       return await promise;
     } finally {
@@ -222,10 +262,13 @@ getMode(catalogId = '') {
 
     const finalData = allVideos.slice(0, this.limit);
 
-    catalogCache.set(cacheKey, {
-      data: finalData,
-      time: Date.now()
-    });
+    // Do not cache transient failures as a valid empty catalog.
+    if (finalData.length > 0) {
+      catalogCache.set(cacheKey, {
+        data: finalData,
+        time: Date.now()
+      });
+    }
 
     return finalData;
   }
@@ -370,7 +413,11 @@ metadataList.push(
     const html = await this.fetchHtml(id);
     const data = this.parseVideoPage({ id, html });
 
-    metaCache.set(id, { data, time: Date.now() });
+    // An empty parse usually means a temporary block/challenge page. Do not
+    // pin that failure in the metadata cache for ten minutes.
+    if (data && (data.name || data.title || data.videoPageUrl)) {
+      metaCache.set(id, { data, time: Date.now() });
+    }
     return data;
   }
 
@@ -418,10 +465,16 @@ metadataList.push(
     );
   }
 
-  transformStream(url, stream) {
+  transformStream(baseUrl, stream) {
+    let resolvedUrl = stream.url;
+    try {
+      resolvedUrl = new URL(stream.url, baseUrl).href;
+    } catch (error) {
+      logger.warn({ error: error.message }, 'Invalid XHamster variant URL');
+    }
     return {
       ...stream,
-      url,
+      url: resolvedUrl,
       headers: {
         Referer: 'https://xhamster.com/',
         Origin: 'https://xhamster.com',

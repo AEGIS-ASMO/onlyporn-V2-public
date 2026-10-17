@@ -7,8 +7,11 @@
     "start": "node server.js",
     "web": "LOG_ENABLED=true LOG_LEVEL=info yarn start -- --launch",
     "app": "LOG_ENABLED=true LOG_LEVEL=info yarn start -- --install",
-    "test": "LOG_ENABLED=true LOG_LEVEL=info node --test",
-    "dev": "LOG_ENABLED=true LOG_LEVEL=info nodemon server.js"
+    "test": "node --test",
+    "dev": "LOG_ENABLED=true LOG_LEVEL=info nodemon server.js",
+    "test:unit": "node --test utils/*.test.js",
+    "lint": "eslint .",
+    "test:integration": "LIVE_PROVIDER_TESTS=true node --test provider/provider.test.js"
   },
   "dependencies": {
     "axios": "^1.13.6",

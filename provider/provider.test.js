@@ -4,7 +4,7 @@ const { loadProvider } = require('./index');
 const { catalogs } = require('../catalog');
 const Provider = require('../provider/provider');
 
-test('Verify all providers', async (t) => {
+test('Verify all providers (live integration)', { skip: process.env.LIVE_PROVIDER_TESTS !== 'true' }, async (t) => {
   for (const catalog of catalogs) {
     await t.test(catalog.id, async (t) => {
       const catalogArgs = { type: 'movie', id: catalog.id, extra: {} };
