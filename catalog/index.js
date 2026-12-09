@@ -1,19 +1,11 @@
-const shuffle = require('fisher-yates');
-const porntrexCatalog = require('./porntrex');
 const xhamsterCatalogs = require('./xhamster');
 const { catalogs: epornerCatalogs } = require('./eporner');
 const xvideosCatalog = require('./xvideos.json');
 const xnxxCatalog = require('./xnxx.json');
 
-function randomize(catalogs) {
-  const arr = catalogs.map((_e, i) => i);
-  return shuffle(arr).map(i => catalogs[i]);
-}
-
 const catalogNames = [
-  'porntrex',
-  'xhamster',
   'eporner',
+  'xhamster',
   'xvideos',
   'xnxx',
 ];
@@ -21,27 +13,11 @@ const catalogNames = [
 const catalogs = [
   ...epornerCatalogs,
   ...xhamsterCatalogs,
-  porntrexCatalog,
   xvideosCatalog,
-  xnxxCatalog
+  xnxxCatalog,
 ];
-
-const addonEnabled = (id) => {
-  return getActiveProvider(id) !== null;
-}
-
-const getActiveProvider = (id) => {
-  for (const name of catalogNames) {
-    if (id.includes(name)) {
-      return name;
-    }
-  }
-  return null;
-}
 
 module.exports = {
   catalogs,
   catalogNames,
-  addonEnabled,
-  getActiveProvider
 };

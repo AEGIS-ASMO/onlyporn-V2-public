@@ -2,6 +2,7 @@ const { load } = require('cheerio');
 const logger = require('../logger');    
 const { meta } = require('../model');    
 const Provider = require('./provider');  
+const { BoundedCache } = require('../utils/cache');
   
 const DEFAULT_POSTER =  
   'https://thumb-cdn77.xvideos-cdn.com/default.jpg';  
@@ -38,16 +39,25 @@ const resolvePoster = (url) => {
 
   
   
-/* =========================    
-   🔥 ADDED CACHE    
-========================= */    
-const htmlCache = new Map();    
-  
-const inFlight = new Map(); // ✅ FIX (missing before)    
-const HTML_TTL = 1000 * 60 * 5; // 5 min
-
-const metaCache = new Map();
+/* =========================
+   BOUNDED CACHE
+========================= */
+const HTML_TTL = 1000 * 60 * 5;
 const META_TTL = 1000 * 60 * 5;
+
+const htmlCache = new BoundedCache({
+  maxEntries: 30,
+  ttlMs: HTML_TTL,
+  maxBytes: 8 * 1024 * 1024,
+});
+
+const metaCache = new BoundedCache({
+  maxEntries: 100,
+  ttlMs: META_TTL,
+  maxBytes: 2 * 1024 * 1024,
+});
+
+const inFlight = new Map();
 
 const REGEX = {
   videoHLS: /html5player\.setVideoHLS\(['"]([^'"]+)['"]\)/,
@@ -69,39 +79,36 @@ class XvideosProvider extends Provider {
     return new XvideosProvider();    
   }    
   
-  async fetchHtml(url) {    
-  
-    const cached = htmlCache.get(url);    
-    if (cached && (Date.now() - cached.time < HTML_TTL)) {    
-      return cached.data;    
-    }    
-  
-    if (inFlight.has(url)) {    
-      return inFlight.get(url);    
-    }    
-    
-  
-    const promise = (async () => {    
-  try {    
-  
-  
-    const html = await super.fetchHtml(url);    
-  
-    htmlCache.set(url, { data: html, time: Date.now() });    
-if (htmlCache.size > 300) {    
-  const firstKey = htmlCache.keys().next().value;    
-  htmlCache.delete(firstKey);    
+  async fetchHtml(url) {
+  const cached = htmlCache.get(url);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  if (inFlight.has(url)) {
+    return inFlight.get(url);
+  }
+
+  const promise = (async () => {
+    try {
+      const html = await super.fetchHtml(url);
+
+      // Cache only usable HTML responses.
+      if (typeof html === 'string' && html.trim()) {
+        htmlCache.set(url, html);
+      }
+
+      return html;
+    } finally {
+      inFlight.delete(url);
+    }
+  })();
+
+  inFlight.set(url, promise);
+
+  return promise;
 }    
-    return html;    
-  } finally {    
-    inFlight.delete(url);    
-  }    
-})();    
-  
-    inFlight.set(url, promise);    
-  
-    return promise;    
-  }    
   
   getInitialUrl() {    
     return this.baseUrl;    
@@ -234,25 +241,29 @@ let titleRaw =
   
   async getMetadata(args) {
   const cached = metaCache.get(args.id);
-  if (cached && (Date.now() - cached.time < META_TTL)) {
-    return cached.data.metaResponse;
+
+  if (cached !== undefined) {
+    return cached.metaResponse;
   }
 
   const html = await this.fetchHtml(args.id);
-  const parsed = this.parseVideoPage({ id: args.id, html });
 
-  metaCache.set(args.id, {
-    data: parsed,
-    time: Date.now()
+  const parsed = this.parseVideoPage({
+    id: args.id,
+    html,
   });
 
-if (metaCache.size > 300) {
-  const firstKey = metaCache.keys().next().value;
-  metaCache.delete(firstKey);
-}
+  // Avoid caching unavailable pages and temporary failures.
+  if (
+    html &&
+    parsed?.metaResponse &&
+    parsed.metaResponse.name !== 'Unavailable Video'
+  ) {
+    metaCache.set(args.id, parsed);
+  }
 
   return parsed.metaResponse;
-}    
+}   
   
   parseVideoPage({ id, html }) {
 
@@ -269,7 +280,9 @@ try {
     $('script[type="application/ld+json"]').first().text()  
   );  
   jsonContentUrl = json?.contentUrl || null;  
-} catch (e) {}  
+} catch {
+  // JSON-LD is optional; continue with player URL extraction.
+}  
   
 const videoMatch =
   html.match(REGEX.videoHLS) ||
@@ -277,7 +290,7 @@ const videoMatch =
   html.match(REGEX.videoLow);
 
 
-const videoPageUrl = videoMatch ? videoMatch[1] : null;  
+const videoPageUrl = videoMatch?.[1] || jsonContentUrl;  
   
 const isBroken =
   !videoPageUrl &&
@@ -381,20 +394,24 @@ let background = resolvePoster(
   
   async processStreams({ id }) {
 
-  let cached = metaCache.get(id);
-  let metaData;
+  let metaData = metaCache.get(id);
 
-  if (cached && (Date.now() - cached.time < META_TTL)) {
-    metaData = cached.data;
-  } else {
-    const html = await this.fetchHtml(id);
-    metaData = this.parseVideoPage({ id, html });
+if (metaData === undefined) {
+  const html = await this.fetchHtml(id);
 
-    metaCache.set(id, {
-      data: metaData,
-      time: Date.now()
-    });
+  metaData = this.parseVideoPage({
+    id,
+    html,
+  });
+
+  if (
+    html &&
+    metaData?.metaResponse &&
+    metaData.metaResponse.name !== 'Unavailable Video'
+  ) {
+    metaCache.set(id, metaData);
   }
+}
 
   logger.debug({ videoPageUrl: metaData.videoPageUrl }, 'XVideos stream source');
 
@@ -443,26 +460,7 @@ if (!s.url.startsWith('http') && metaData.videoPageUrl) {
 }    
   
         
-    let streams = [];    
-  
-    try {    
-      const json = JSON.parse(    
-        $('script[type="application/ld+json"]').first().text()    
-      );    
-  
-      if (json && json.contentUrl) {    
-        streams.push({    
-          type: 'movie',    
-          url: json.contentUrl,    
-          name: 'Onlyporn'    
-        });    
-      }    
-  
-    } catch (e) {    
-      logger.warn('ld+json parse failed');    
-    }    
-  
-    return { streams };    
+    return { streams: [] };    
   }    
   
   transformStream(url, stream) {    

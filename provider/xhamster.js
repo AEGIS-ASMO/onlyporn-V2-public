@@ -2,16 +2,26 @@ const { load } = require('cheerio');
 const logger = require('../logger');
 const { meta } = require('../model');
 const Provider = require('./provider');
+const { BoundedCache } = require('../utils/cache');
 
-const metaCache = new Map();
+
 const META_TTL = 1000 * 60 * 10;
-
-const htmlCache = new Map();
-const inFlight = new Map();
 const HTML_TTL = 1000 * 60 * 5;
 
-const catalogCache = new Map();
-const CATALOG_TTL = 1000 * 60 * 3;
+const metaCache = new BoundedCache({
+  maxEntries: 100,
+  ttlMs: META_TTL,
+  maxBytes: 2 * 1024 * 1024,
+});
+
+const htmlCache = new BoundedCache({
+  maxEntries: 30,
+  ttlMs: HTML_TTL,
+  maxBytes: 8 * 1024 * 1024,
+});
+
+// Stores active promises, not persistent response data.
+const inFlight = new Map();
 
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -24,7 +34,11 @@ function isRetryableError(error) {
 function isUsablePayload(url, body) {
   if (typeof body !== 'string' || !body.trim()) return false;
   let pathname = '';
-  try { pathname = new URL(url).pathname; } catch {}
+  try {
+  pathname = new URL(url).pathname;
+} catch {
+  // Invalid URL; pathname remains empty.
+}
   // Playlist fetches legitimately return text rather than HTML.
   if (/\.m3u8$/i.test(pathname)) return body.includes('#EXTM3U');
   return body.length > 1000;
@@ -67,80 +81,138 @@ getMode(catalogId = '') {
   return ''; // trending = homepage
 }
 
-  async fetchHtml(url) {
-    if (inFlight.has(url)) return inFlight.get(url);
+  
+async fetchHtml(url) {
+  const cached = htmlCache.get(url);
 
-    const promise = (async () => {
-      const cached = htmlCache.get(url);
-      if (cached && Date.now() - cached.time < HTML_TTL) {
-        return cached.data;
-      }
+  if (cached !== undefined) {
+    return cached;
+  }
 
-      // xHamster may serve the canonical site on either apex or www. Try the
-      // requested URL first, then the equivalent hostname if transient failures persist.
-      const candidates = [url];
-      try {
-        const parsed = new URL(url);
-        if (parsed.hostname === 'xhamster.com') {
-          parsed.hostname = 'www.xhamster.com';
-          candidates.push(parsed.href);
-        } else if (parsed.hostname === 'www.xhamster.com') {
-          parsed.hostname = 'xhamster.com';
-          candidates.push(parsed.href);
-        }
-      } catch {
+  if (inFlight.has(url)) {
+    return inFlight.get(url);
+  }
+
+  const promise = (async () => {
+    let parsedUrl;
+
+    try {
+      parsedUrl = new URL(url);
+
+      if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
         return '';
       }
+    } catch {
+      return '';
+    }
 
-      for (const candidate of [...new Set(candidates)]) {
-        for (let attempt = 0; attempt < 3; attempt++) {
-          let html = '';
-          try {
-            const origin = new URL(candidate).origin;
-            html = await super.fetchHtml(candidate, {
-              throwOnError: true,
-              timeout: 18000,
-              headers: {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-                'Accept-Language': 'en-US,en;q=0.9',
-                'Referer': `${origin}/`,
-                'Cookie': 'x_content_preference_index=straight; parental-control=yes',
-              },
-            });
-          } catch (error) {
-            logger.debug({
-              provider: 'xhamster',
-              attempt: attempt + 1,
-              status: error.response?.status,
-              code: error.code,
-            }, 'xHamster request attempt failed');
-            if (!isRetryableError(error) || attempt === 2) break;
-            await delay(500 * (attempt + 1));
-            continue;
+    const candidates = [url];
+
+    // Preserve the alternate hostname fallback.
+    if (parsedUrl.hostname === 'xhamster.com') {
+      const alternate = new URL(url);
+      alternate.hostname = 'www.xhamster.com';
+      candidates.push(alternate.href);
+    } else if (parsedUrl.hostname === 'www.xhamster.com') {
+      const alternate = new URL(url);
+      alternate.hostname = 'xhamster.com';
+      candidates.push(alternate.href);
+    }
+
+    // Maximum total time spent attempting this URL.
+    const deadline = Date.now() + 25000;
+    const maxAttempts = 2;
+
+    for (const candidate of [...new Set(candidates)]) {
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const remaining = deadline - Date.now();
+
+        if (remaining <= 0) break;
+
+        let html = '';
+
+        try {
+          const origin = new URL(candidate).origin;
+
+          html = await super.fetchHtml(candidate, {
+            throwOnError: true,
+            timeout: Math.min(8000, remaining),
+            headers: {
+              'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+              'Accept':
+                'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+              'Accept-Language': 'en-US,en;q=0.9',
+              'Referer': `${origin}/`,
+              'Cookie':
+                'x_content_preference_index=straight; parental-control=yes',
+            },
+          });
+        } catch (error) {
+          logger.debug({
+            provider: 'xhamster',
+            attempt: attempt + 1,
+            status: error.response?.status,
+            code: error.code,
+          }, 'XHamster request attempt failed');
+
+          if (
+            !isRetryableError(error) ||
+            attempt === maxAttempts - 1
+          ) {
+            break;
           }
 
-          if (isUsablePayload(candidate, html)) {
-            htmlCache.set(url, { data: html, time: Date.now() });
-            return html;
+          const wait = Math.min(300, deadline - Date.now());
+
+          if (wait > 0) {
+            await delay(wait);
           }
 
-          // Empty/blocked HTML is not cached; a later request can recover.
-          if (attempt < 2) await delay(500 * (attempt + 1));
+          continue;
+        }
+
+        if (isUsablePayload(candidate, html)) {
+          htmlCache.set(url, html);
+          return html;
+        }
+
+        // A non-empty blocked/challenge response may already be
+        // cached by the shared HTTP layer. Try the alternate host
+        // rather than repeating the same response.
+        if (html && html.trim()) {
+          break;
+        }
+
+        if (attempt < maxAttempts - 1) {
+          const wait = Math.min(300, deadline - Date.now());
+
+          if (wait > 0) {
+            await delay(wait);
+          }
         }
       }
 
-      logger.warn({ provider: 'xhamster', url: (() => { try { const u = new URL(url); return `${u.origin}${u.pathname}`; } catch { return 'invalid-url'; } })() }, 'Catalog fetch failed after retries and hostname fallback');
-      return '';
-    })();
-
-    inFlight.set(url, promise);
-    try {
-      return await promise;
-    } finally {
-      inFlight.delete(url);
+      if (Date.now() >= deadline) break;
     }
+
+    logger.warn({
+      provider: 'xhamster',
+      url: `${parsedUrl.origin}${parsedUrl.pathname}`,
+    }, 'XHamster request exhausted its retry budget');
+
+    return '';
+  })();
+
+  inFlight.set(url, promise);
+
+  try {
+    return await promise;
+  } finally {
+    inFlight.delete(url);
   }
+}
+
 
   getInitialUrl(catalogId) {
   const mode = this.getMode(catalogId);
@@ -189,89 +261,6 @@ getMode(catalogId = '') {
   return `${base}/${page}/`;
 }
 
-  async fetchCatalog(baseUrl, genreName) {
-
-    const cacheKey = `${baseUrl}-${genreName}`;
-    const cached = catalogCache.get(cacheKey);
-
-    if (cached && Date.now() - cached.time < CATALOG_TTL) {
-      return cached.data;
-    }
-
-    const globalSeen = new Set();
-    let allVideos = [];
-
-    const base = baseUrl.replace(/\/$/, '');
-
-    // 🔥 PAGE 1
-    try {
-      const html = await this.fetchHtml(base);
-      const vids = this.getCatalogMetas(html, globalSeen);
-      allVideos.push(...vids);
-    } catch (e) {
-      logger.debug('HTML fetch failed');
-    }
-
-    // 🔥 PAGE 2 ONLY (max)
-    if (allVideos.length < this.limit) {
-      try {
-        const html = await this.fetchHtml(`${base}/2/`);
-        const vids = this.getCatalogMetas(html, globalSeen);
-        allVideos.push(...vids);
-      } catch {}
-    }
-
-    // ⚡ OPTIONAL API BACKFILL (only if very low results)
-    if (allVideos.length < 20 && genreName) {
-      const slug = this.toSlug(genreName);
-
-      try {
-        const apiUrl = `https://xhamster.com/api/v4/videos?category=${slug}&size=60`;
-        const res = await fetch(apiUrl);
-        const json = await res.json();
-
-        for (const v of json?.videos || []) {
-  const url = v.url || v.pageURL;
-  if (!url || !url.includes('/videos/')) continue;
-  if (globalSeen.has(url)) continue;
-
-  const titleLower = (v.title || '').toLowerCase();
-
-  // 🚫 FILTER VR HERE TOO
-  if (/\bvr\b/.test(titleLower)) continue;
-  if (titleLower.includes('virtual reality')) continue;
-
-  allVideos.push(
-  new meta.MetaPreview(
-    url,
-    'movie',
-    v.title,
-    v.thumbURL || v.thumb,
-    {
-      posterShape: 'landscape'
-    }
-  )
-);
-
-  globalSeen.add(url);
-
-  if (allVideos.length >= this.limit) break;
-}
-      } catch {}
-    }
-
-    const finalData = allVideos.slice(0, this.limit);
-
-    // Do not cache transient failures as a valid empty catalog.
-    if (finalData.length > 0) {
-      catalogCache.set(cacheKey, {
-        data: finalData,
-        time: Date.now()
-      });
-    }
-
-    return finalData;
-  }
 
   getCatalogMetas(html, seen = new Set()) {
     if (!html || html.length < 1000) return [];
@@ -350,7 +339,9 @@ if (title.includes('virtual reality')) return;
         // ✅ STOP if JSON worked
         if (metadataList.length) return metadataList;
 
-      } catch {}
+      } catch {
+  // Embedded JSON was unavailable or invalid; use HTML parsing below.
+}
     }
 
     // 🔻 FALLBACK (only if JSON failed)
@@ -403,23 +394,31 @@ metadataList.push(
     return metadataList;
   }
 
-  async getMetadata(args) {
-    let { id } = args;
-    if (!id.startsWith('http')) id = this.baseUrl + id;
+  
+async getMetadata(args) {
+  let { id } = args;
 
-    const cached = metaCache.get(id);
-    if (cached && Date.now() - cached.time < META_TTL) return cached.data;
-
-    const html = await this.fetchHtml(id);
-    const data = this.parseVideoPage({ id, html });
-
-    // An empty parse usually means a temporary block/challenge page. Do not
-    // pin that failure in the metadata cache for ten minutes.
-    if (data && (data.name || data.title || data.videoPageUrl)) {
-      metaCache.set(id, { data, time: Date.now() });
-    }
-    return data;
+  if (!id.startsWith('http')) {
+    id = this.baseUrl + id;
   }
+
+  const cached = metaCache.get(id);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const html = await this.fetchHtml(id);
+  const data = this.parseVideoPage({ id, html });
+
+  // Never retain empty or unavailable metadata.
+  if (data && (data.name || data.title || data.videoPageUrl)) {
+    metaCache.set(id, data);
+  }
+
+  return data;
+}
+
 
   parseVideoPage({ id, html }) {
     const match =

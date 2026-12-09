@@ -4,30 +4,89 @@ const { CookieJar } = require('tough-cookie');
 const m3u8 = require('m3u8-parser');
 const logger = require('../logger');
 const { BoundedCache } = require('../utils/cache');
+const {
+  safeLookup,
+  validateRedirectOptions,
+} = require('../utils/network-security');
 
 // Cookies are domain-scoped by tough-cookie. Keep the HTTP agent shared so
 // keep-alive connections can be reused, while response caching is provider-scoped.
 const jar = new CookieJar();
 const client = wrapper(axios.create({
   jar,
+
+  // Use direct connections so DNS validation applies to destinations.
+  proxy: false,
+
   timeout: 15000,
   maxRedirects: 5,
   maxContentLength: 8 * 1024 * 1024,
   maxBodyLength: 8 * 1024 * 1024,
 }));
-const responseCache = new BoundedCache({ maxEntries: 500, ttlMs: 5000 });
+const responseCache = new BoundedCache({
+  maxEntries: 100,
+  ttlMs: 5000,
+  maxBytes: 16 * 1024 * 1024,
+});
 const pending = new Map();
+const jsonPending = new Map();
 const DEFAULT_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122 Safari/537.36';
 
+
+function stableSerialize(value) {
+  if (value instanceof URLSearchParams) {
+    return JSON.stringify(value.toString());
+  }
+
+  if (Array.isArray(value)) {
+    return `[${value.map(stableSerialize).join(',')}]`;
+  }
+
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value)
+      .sort()
+      .map(key => `${JSON.stringify(key)}:${stableSerialize(value[key])}`)
+      .join(',')}}`;
+  }
+
+  return JSON.stringify(value);
+}
+
+
 function cacheKey(providerName, url, options = {}) {
   const headers = options.headers || {};
-  // Header-sensitive cache keys avoid serving one request's variant to another.
-  const headerKey = Object.keys(headers).sort().map(key =>
-    `${key.toLowerCase()}:${String(headers[key])}`
-  ).join('|');
-  return `${providerName}|${url}|${headerKey}`;
+
+  const headerKey = Object.entries(headers)
+    .map(([key, value]) => [
+      key.toLowerCase(),
+      stableSerialize(value),
+    ])
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, value]) => `${key}:${value}`)
+    .join('|');
+
+  const paramsKey = stableSerialize(options.params ?? null);
+  const responseType = options.responseType || '';
+
+  // Distinguish requests with different resource constraints.
+  const limitsKey = [
+    `timeout:${options.timeout ?? ''}`,
+    `maxContentLength:${options.maxContentLength ?? ''}`,
+    `maxRedirects:${options.maxRedirects ?? ''}`,
+  ].join('|');
+
+  return [
+    providerName,
+    url,
+    `headers:${headerKey}`,
+    `params:${paramsKey}`,
+    `responseType:${responseType}`,
+    `limits:${limitsKey}`,
+  ].join('|');
 }
+
+
 
 function appendQueryOrPath(baseUrl, suffix) {
   if (!suffix) return baseUrl;
@@ -84,83 +143,209 @@ class Provider {
     return new Provider('', 'default');
   }
 
-  async fetchHtml(url, options = {}) {
-    // `throwOnError` is an internal opt-in for providers with their own retry
-    // policy. Never pass it through to Axios as a request option.
-    const { throwOnError = false, ...axiosOptions } = options;
-    if (typeof url !== 'string' || !url.trim()) return '';
+  
+async fetchHtml(url, options = {}) {
+  // Internal option used by providers with their own retry policy.
+  const { throwOnError = false, ...axiosOptions } = options;
 
-    let parsedUrl;
-    try {
-      parsedUrl = new URL(url);
-      if (!['http:', 'https:'].includes(parsedUrl.protocol)) return '';
-    } catch {
-      return '';
+  if (typeof url !== 'string' || !url.trim()) return '';
+
+  let parsedUrl;
+
+  try {
+    parsedUrl = new URL(url);
+
+if (
+  !['http:', 'https:'].includes(parsedUrl.protocol) ||
+  parsedUrl.username ||
+  parsedUrl.password
+) {
+  return '';
     }
+  } catch {
+    return '';
+  }
 
-    const requestOptions = {
-      ...axiosOptions,
-      headers: {
-        'User-Agent': DEFAULT_USER_AGENT,
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'en-US,en;q=0.9',
-        ...(this.baseUrl ? { Referer: this.baseUrl, Origin: this.baseUrl } : {}),
-        ...(options.headers || {}),
-      },
-      timeout: axiosOptions.timeout || 15000,
-      responseType: 'text',
-    };
-    const responseKey = cacheKey(this.getName(), parsedUrl.href, requestOptions);
-    const key = `${responseKey}|throwOnError:${Boolean(throwOnError)}`;
+  const requestOptions = {
+    ...axiosOptions,
+    proxy: false,
+lookup: safeLookup,
+beforeRedirect: validateRedirectOptions,
+maxRedirects: Math.min(
+  5,
+  Math.max(
+    0,
+    Number.isInteger(axiosOptions.maxRedirects)
+      ? axiosOptions.maxRedirects
+      : 5
+  )
+),
+    headers: {
+      'User-Agent': DEFAULT_USER_AGENT,
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'en-US,en;q=0.9',
+      ...(this.baseUrl
+        ? { Referer: this.baseUrl, Origin: this.baseUrl }
+        : {}),
+      ...(options.headers || {}),
+    },
+    timeout: axiosOptions.timeout || 15000,
+    responseType: 'text',
+  };
+
+  const responseKey = cacheKey(
+    this.getName(),
+    parsedUrl.href,
+    requestOptions
+  );
+
+  // Individual cancellation requests must not share pending work
+  // or bypass their own cancellation behaviour through the cache.
+  const canDeduplicate =
+    !axiosOptions.signal && !axiosOptions.cancelToken;
+
+  if (canDeduplicate) {
     const cached = responseCache.get(responseKey);
-    if (cached !== undefined) return cached;
-    if (pending.has(key)) return pending.get(key);
 
-    const request = client.get(parsedUrl.href, requestOptions)
-      .then(response => {
-        const data = typeof response.data === 'string' ? response.data : String(response.data ?? '');
-        if (data) responseCache.set(responseKey, data);
-        return data;
-      })
-      .catch(error => {
-        logger.warn({ provider: this.getName(), host: parsedUrl.hostname, status: error.response?.status, code: error.code }, 'HTML request failed');
-        if (throwOnError) throw error;
-        return '';
-      })
-      .finally(() => pending.delete(key));
+    if (cached !== undefined) {
+      return cached;
+    }
+  }
 
+  const key =
+    `${responseKey}|throwOnError:${Boolean(throwOnError)}`;
+
+  if (canDeduplicate && pending.has(key)) {
+    return pending.get(key);
+  }
+
+  const request = client.get(parsedUrl.href, requestOptions)
+    .then(response => {
+      const data =
+        typeof response.data === 'string'
+          ? response.data
+          : String(response.data ?? '');
+
+      if (data && canDeduplicate) {
+        responseCache.set(responseKey, data);
+      }
+
+      return data;
+    })
+    .catch(error => {
+      logger.warn({
+        provider: this.getName(),
+        host: parsedUrl.hostname,
+        status: error.response?.status,
+        code: error.code,
+      }, 'HTML request failed');
+
+      if (throwOnError) throw error;
+
+      return '';
+    })
+    .finally(() => {
+      if (
+        canDeduplicate &&
+        pending.get(key) === request
+      ) {
+        pending.delete(key);
+      }
+    });
+
+  if (canDeduplicate) {
     pending.set(key, request);
-    return request;
   }
 
-  async fetchJson(url, options = {}) {
-    if (typeof url !== 'string' || !url.trim()) return null;
-    let parsedUrl;
-    try {
-      parsedUrl = new URL(url);
-      if (!['http:', 'https:'].includes(parsedUrl.protocol)) return null;
-    } catch {
-      return null;
-    }
+  return request;
+}
 
-    try {
-      const response = await client.get(parsedUrl.href, {
-        ...options,
-        headers: {
-          'User-Agent': DEFAULT_USER_AGENT,
-          Accept: 'application/json, text/plain, */*',
-          ...(this.baseUrl ? { Referer: this.baseUrl } : {}),
-          ...(options.headers || {}),
-        },
-        timeout: options.timeout || 15000,
-        maxContentLength: options.maxContentLength || 4 * 1024 * 1024,
-      });
-      return response.data;
-    } catch (error) {
-      logger.warn({ provider: this.getName(), host: parsedUrl.hostname, status: error.response?.status, code: error.code }, 'JSON request failed');
-      return null;
-    }
+
+  
+async fetchJson(url, options = {}) {
+  if (typeof url !== 'string' || !url.trim()) return null;
+
+  let parsedUrl;
+
+  try {
+    parsedUrl = new URL(url);
+
+if (
+  !['http:', 'https:'].includes(parsedUrl.protocol) ||
+  parsedUrl.username ||
+  parsedUrl.password
+) {
+  return null;
+}
+  } catch {
+    return null;
   }
+
+  const requestOptions = {
+    ...options,
+    proxy: false,
+lookup: safeLookup,
+beforeRedirect: validateRedirectOptions,
+maxRedirects: Math.min(
+  5,
+  Math.max(
+    0,
+    Number.isInteger(options.maxRedirects)
+      ? options.maxRedirects
+      : 5
+  )
+),
+    headers: {
+      'User-Agent': DEFAULT_USER_AGENT,
+      Accept: 'application/json, text/plain, */*',
+      ...(this.baseUrl ? { Referer: this.baseUrl } : {}),
+      ...(options.headers || {}),
+    },
+    timeout: options.timeout || 15000,
+    maxContentLength: options.maxContentLength || 4 * 1024 * 1024,
+  };
+
+  const key = `${cacheKey(
+    this.getName(),
+    parsedUrl.href,
+    requestOptions
+  )}|json`;
+
+  // Do not share requests that have individual cancellation signals.
+  const canDeduplicate = !options.signal && !options.cancelToken;
+
+  if (canDeduplicate && jsonPending.has(key)) {
+    return jsonPending.get(key);
+  }
+
+  const request = client.get(parsedUrl.href, requestOptions)
+    .then(response => response.data)
+    .catch(error => {
+      logger.warn({
+        provider: this.getName(),
+        host: parsedUrl.hostname,
+        status: error.response?.status,
+        code: error.code,
+      }, 'JSON request failed');
+
+      return null;
+    })
+    .finally(() => {
+      if (
+        canDeduplicate &&
+        jsonPending.get(key) === request
+      ) {
+        jsonPending.delete(key);
+      }
+    });
+
+  if (canDeduplicate) {
+    jsonPending.set(key, request);
+  }
+
+  return request;
+}
+
 
   cleanUrl(url) {
     if (!url) return url;
@@ -277,14 +462,19 @@ class Provider {
 
     const dash = html.match(/https?:\/\/[^\s"'<>]+\.mpd[^\s"'<>]*/i);
     if (dash) {
-      return {
-        streams: [{
-          type: 'movie',
-          url: this.cleanUrl(dash[0]),
-          name: 'DASH'
-        }]
-      };
-    } 
+  const stream = this.transformStream(id, {
+    type: Provider.TYPE,
+    url: this.cleanUrl(dash[0]),
+    name: 'DASH',
+    behaviorHints: {
+      notWebReady: true,
+    },
+  });
+
+  if (stream) {
+    return { streams: [stream] };
+  }
+} 
 
     const meta = await this.parseVideoPage({ id, html });
 
@@ -293,8 +483,14 @@ if (!meta) {
 }
 
 // 🔥 USE CUSTOM STREAMS IF AVAILABLE
-if (meta.streams && meta.streams.length) {
-  return { streams: meta.streams };
+if (Array.isArray(meta.streams) && meta.streams.length) {
+  const streams = meta.streams
+    .map(stream => this.transformStream(id, stream))
+    .filter(Boolean);
+
+  if (streams.length) {
+    return { streams };
+  }
 }
 
     if (meta.videoPageUrl && meta.videoPageUrl.includes('/embed/')) {
@@ -323,67 +519,169 @@ if (meta.streams && meta.streams.length) {
 
     const mp4 = html.match(/https?:\/\/[^\s"'<>]+\.mp4[^\s"'<>]*/i);
     if (mp4) {
-      return {
-        streams: [{
-          type: 'movie',
-          url: this.cleanUrl(mp4[0]),
-          name: 'MP4',
-          behaviorHints: {
-            notWebReady: false
-          }
-        }]
-      };
-    }
+  const stream = this.transformStream(id, {
+    type: Provider.TYPE,
+    url: this.cleanUrl(mp4[0]),
+    name: 'MP4',
+    behaviorHints: {
+      notWebReady: false,
+    },
+  });
+
+  if (stream) {
+    return { streams: [stream] };
+  }
+}
 
     return { streams: [] };
   }
 
-  getStreams(meta) {
+  
 
-    if (!meta.videoPageUrl) {
+getStreams(meta) {
+  if (
+    !meta ||
+    typeof meta.videoPageUrl !== 'string' ||
+    !meta.videoPageUrl.trim()
+  ) {
+    return Promise.resolve({ streams: [] });
+  }
+
+  let playlistUrl;
+
+  try {
+    playlistUrl = new URL(
+      this.cleanUrl(meta.videoPageUrl),
+      this.baseUrl
+    );
+
+    if (!['http:', 'https:'].includes(playlistUrl.protocol)) {
       return Promise.resolve({ streams: [] });
     }
+  } catch {
+    return Promise.resolve({ streams: [] });
+  }
 
-    if (/\.mp4(\?|$)/i.test(meta.videoPageUrl)) {
-      return Promise.resolve({
-        streams: [{
-          type: 'movie',
-          url: meta.videoPageUrl,
-          name: 'MP4'
-        }]
-      });
+  // Handle direct MP4 URLs without downloading them as HTML.
+  if (/\.mp4$/i.test(playlistUrl.pathname)) {
+    const stream = this.transformStream(playlistUrl.href, {
+      type: Provider.TYPE,
+      url: playlistUrl.href,
+      name: 'MP4',
+    });
+
+    return Promise.resolve({
+      streams: stream ? [stream] : [],
+    });
+  }
+
+  return this.fetchHtml(playlistUrl.href)
+  .catch(error => {
+    logger.warn({
+      provider: this.getName(),
+      host: playlistUrl.hostname,
+      code: error.code,
+    }, 'HLS playlist fetch failed');
+
+    return '';
+  })
+  .then(content => {
+    // If the CDN cannot be reached by the addon,
+    // let Stremio attempt to play the original HLS URL.
+    if (!content) {
+      logger.debug({
+        provider: this.getName(),
+        host: playlistUrl.hostname,
+      }, 'Using direct HLS URL fallback');
+
+      return [{
+        type: Provider.TYPE,
+        url: playlistUrl.href,
+        name: 'HLS',
+        behaviorHints: {
+          notWebReady: true,
+        },
+      }];
     }
 
-    return this.fetchHtml(meta.videoPageUrl)
+    // Do not accept HTML error pages as HLS playlists.
+    if (!content.includes('#EXTM3U')) {
+      return [];
+    }
 
-      .then(content => {
+      // Master playlist: extract available quality variants.
+      const streams = this.parseM3u8(content);
 
-        if (content.includes("#EXTM3U")) {
-          return this.parseM3u8(content);
-        }
+      if (streams.length > 0) {
+        return streams;
+      }
 
+      // Media playlist: return its original URL directly.
+      const isMediaPlaylist =
+        /^#EXTINF\s*:/m.test(content) ||
+        /^#EXT-X-TARGETDURATION\s*:/m.test(content);
+
+      if (!isMediaPlaylist) {
         return [];
+      }
 
-      })
-
-      .then(streams =>
-        streams.map(stream =>
-          this.transformStream(meta.videoPageUrl, stream)
+      return [{
+        type: Provider.TYPE,
+        url: playlistUrl.href,
+        name: 'HLS',
+        behaviorHints: {
+          notWebReady: true,
+        },
+      }];
+    })
+    .then(streams => ({
+      streams: streams
+        .map(stream =>
+          this.transformStream(playlistUrl.href, stream)
         )
-      )
+        .filter(Boolean),
+    }));
+}
 
-      .then(streams => ({ streams }));
+
+
+  
+transformStream(baseUrl, stream) {
+  if (
+    !stream ||
+    typeof stream !== 'object' ||
+    typeof stream.url !== 'string' ||
+    !stream.url.trim()
+  ) {
+    return null;
   }
 
-  transformStream(baseUrl, stream) {
-    if (!stream.url) return stream;
-    try {
-      return { ...stream, url: new URL(stream.url, baseUrl).href };
-    } catch (error) {
-      logger.warn({ provider: this.getName(), error: error.message }, 'Invalid stream URL');
-      return stream;
+  try {
+    const parsed = new URL(stream.url, baseUrl);
+
+    if (!['http:', 'https:'].includes(parsed.protocol)) {
+      logger.warn({
+        provider: this.getName(),
+        protocol: parsed.protocol,
+      }, 'Rejected unsupported stream URL protocol');
+
+      return null;
     }
+
+    return {
+      ...stream,
+      url: parsed.href,
+    };
+  } catch (error) {
+    logger.warn({
+      provider: this.getName(),
+      error: error.message,
+    }, 'Invalid stream URL');
+
+    return null;
   }
+}
+
 
   parseM3u8(content) {
     if (typeof content !== 'string' || !content.includes('#EXTM3U')) return [];

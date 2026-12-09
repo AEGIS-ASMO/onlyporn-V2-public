@@ -28,31 +28,31 @@ const manifest = {
 
 const builder = new addonBuilder(manifest);
 
-builder.defineCatalogHandler(function (args, cb) {
+builder.defineCatalogHandler((args) => {
   return loadProvider(args.id)
     .handleCatalog(args)
-    .catch(err => {
-  console.error(err)
-  return { metas: [] }
-});
+    .catch((err) => {
+      logger.error({ err }, 'Catalog handler failed');
+      return { metas: [] };
+    });
 });
 
-builder.defineStreamHandler(function (args) {
+builder.defineStreamHandler((args) => {
   return loadProvider(args.id)
     .handleStream(args)
-    .catch(err => {
-  console.error(err)
-  return { streams: [] }
-});
+    .catch((err) => {
+      logger.error({ err }, 'Stream handler failed');
+      return { streams: [] };
+    });
 });
 
-builder.defineMetaHandler(function (args) {
+builder.defineMetaHandler((args) => {
   return loadProvider(args.id)
     .handleMeta(args)
-    .catch(err => {
-  console.error(err)
-  return { meta: {} }
-});
+    .catch((err) => {
+      logger.error({ err }, 'Metadata handler failed');
+      return { meta: {} };
+    });
 });
 
 console.info({ version: manifest.version });

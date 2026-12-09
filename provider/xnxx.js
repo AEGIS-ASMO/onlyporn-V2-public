@@ -2,6 +2,7 @@ const { load } = require('cheerio');
 const logger = require('../logger');
 const { meta } = require('../model');
 const Provider = require('./provider');
+const { BoundedCache } = require('../utils/cache');
 
 const DEFAULT_POSTER =
   'https://thumb-cdn77.xnxx-cdn.com/default.jpg';
@@ -58,14 +59,25 @@ const resolveThumbNum = (url) => {
 };
 
 /* =========================
-   CACHE
+   BOUNDED CACHE
 ========================= */
-const htmlCache = new Map();
-const metaCache = new Map();
-const inFlight = new Map();
-
 const HTML_TTL = 1000 * 60 * 5;
 const META_TTL = 1000 * 60 * 5;
+
+const htmlCache = new BoundedCache({
+  maxEntries: 30,
+  ttlMs: HTML_TTL,
+  maxBytes: 8 * 1024 * 1024,
+});
+
+const metaCache = new BoundedCache({
+  maxEntries: 100,
+  ttlMs: META_TTL,
+  maxBytes: 2 * 1024 * 1024,
+});
+
+// In-flight requests are promises, not cached responses.
+const inFlight = new Map();
 
 /* =========================
    REGEX
@@ -94,39 +106,35 @@ class XnxxProvider extends Provider {
      FETCH (CACHED + DEDUPE)
   ========================= */
   async fetchHtml(url) {
+  const cached = htmlCache.get(url);
 
-    const cached = htmlCache.get(url);
-    if (cached && (Date.now() - cached.time < HTML_TTL)) {
-      return cached.data;
-    }
-
-    if (inFlight.has(url)) {
-      return inFlight.get(url);
-    }
-
-    const promise = (async () => {
-      try {
-        const html = await super.fetchHtml(url);
-
-        htmlCache.set(url, {
-          data: html,
-          time: Date.now()
-        });
-
-        if (htmlCache.size > 300) {
-          const firstKey = htmlCache.keys().next().value;
-          htmlCache.delete(firstKey);
-        }
-
-        return html;
-      } finally {
-        inFlight.delete(url);
-      }
-    })();
-
-    inFlight.set(url, promise);
-    return promise;
+  if (cached !== undefined) {
+    return cached;
   }
+
+  if (inFlight.has(url)) {
+    return inFlight.get(url);
+  }
+
+  const promise = (async () => {
+    try {
+      const html = await super.fetchHtml(url);
+
+      // Never cache empty or failed responses.
+      if (typeof html === 'string' && html.trim()) {
+        htmlCache.set(url, html);
+      }
+
+      return html;
+    } finally {
+      inFlight.delete(url);
+    }
+  })();
+
+  inFlight.set(url, promise);
+
+  return promise;
+}
 
   /* =========================
      URL HANDLERS
@@ -293,27 +301,29 @@ titleRaw = titleRaw.replace(/\s+/g, ' ').trim();
      METADATA (CACHED)
   ========================= */
   async getMetadata(args) {
+  const cached = metaCache.get(args.id);
 
-    const cached = metaCache.get(args.id);
-    if (cached && (Date.now() - cached.time < META_TTL)) {
-      return cached.data.metaResponse;
-    }
-
-    const html = await this.fetchHtml(args.id);
-    const parsed = this.parseVideoPage({ id: args.id, html });
-
-    metaCache.set(args.id, {
-      data: parsed,
-      time: Date.now()
-    });
-
-    if (metaCache.size > 300) {
-      const firstKey = metaCache.keys().next().value;
-      metaCache.delete(firstKey);
-    }
-
-    return parsed.metaResponse;
+  if (cached !== undefined) {
+    return cached.metaResponse;
   }
+
+  const html = await this.fetchHtml(args.id);
+  const parsed = this.parseVideoPage({
+    id: args.id,
+    html,
+  });
+
+  // Do not retain invalid or unavailable metadata.
+  if (
+    html &&
+    parsed?.metaResponse &&
+    parsed.metaResponse.name !== 'Unavailable Video'
+  ) {
+    metaCache.set(args.id, parsed);
+  }
+
+  return parsed.metaResponse;
+}
 
   /* =========================
      PARSER
@@ -329,14 +339,16 @@ titleRaw = titleRaw.replace(/\s+/g, ' ').trim();
         $('script[type="application/ld+json"]').first().text()
       );
       jsonContentUrl = json?.contentUrl || null;
-    } catch (e) {}
+    } catch {
+  // JSON-LD is optional; continue with player URL extraction.
+}
 
     const videoMatch =
       html.match(REGEX.videoHLS) ||
       html.match(REGEX.videoHigh) ||
       html.match(REGEX.videoLow);
 
-    const videoPageUrl = videoMatch ? videoMatch[1] : null;
+    const videoPageUrl = videoMatch?.[1] || jsonContentUrl;
 
     const isBroken =
       !videoPageUrl &&
@@ -425,20 +437,24 @@ background = resolvePoster(background);
   ========================= */
   async processStreams({ id }) {
 
-    let cached = metaCache.get(id);
-    let metaData;
+    let metaData = metaCache.get(id);
 
-    if (cached && (Date.now() - cached.time < META_TTL)) {
-      metaData = cached.data;
-    } else {
-      const html = await this.fetchHtml(id);
-      metaData = this.parseVideoPage({ id, html });
+if (metaData === undefined) {
+  const html = await this.fetchHtml(id);
 
-      metaCache.set(id, {
-        data: metaData,
-        time: Date.now()
-      });
-    }
+  metaData = this.parseVideoPage({
+    id,
+    html,
+  });
+
+  if (
+    html &&
+    metaData?.metaResponse &&
+    metaData.metaResponse.name !== 'Unavailable Video'
+  ) {
+    metaCache.set(id, metaData);
+  }
+}
 
     let streamsResponse = await super.getStreams(metaData);
 

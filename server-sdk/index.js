@@ -4,7 +4,6 @@ const fs = require('fs');
 const path = require('path');
 const landingTemplate = require('stremio-addon-sdk/src/landingTemplate');
 const getRouter = require('stremio-addon-sdk/src/getRouter');
-const { addonEnabled } = require('../catalog');
 
 function serveHTTP(addonInterface, opts = {}) {
     if (addonInterface.constructor.name !== 'AddonInterface') {
@@ -14,15 +13,13 @@ function serveHTTP(addonInterface, opts = {}) {
     const app = express();
     const router = getRouter(addonInterface);
 
-    app.use('/:resource/:type/:id/:extra?.json', (req, res, next) => {
-        const { resource, type, id } = req.params;
+    app.use('/:resource/:type/:id/:extra?.json', (_req, res, next) => {
+    if (opts.cache) {
+        res.setHeader('cache-control', 'max-age=' + opts.cache);
+    }
 
-        if (opts.cache) {
-            res.setHeader('cache-control', 'max-age=' + opts.cache);
-        }
-
-        next();
-    });
+    next();
+});
 
     app.use(router);
 
