@@ -359,16 +359,24 @@ class EpornerProvider extends Provider {
      */
     const parsed = this.parseVideoPage({ id, html });
 
-    const { videoId, hash } = parsed.extra || {};
+const { videoId, hash } = parsed.extra || {};
 
-    if (!videoId || !hash) {
-      logger.warn(
-        { id },
-        'Eporner stream information missing'
-      );
+if (!videoId || !hash) {
+  logger.warn(
+    {
+      id,
+      hasVideoId: Boolean(videoId),
+      hasHash: Boolean(hash),
+      hasPlayerObject: html.includes('EP.video'),
+      hasPlayerHash: html.includes('player.hash'),
+      hasPlayerVid: html.includes('player.vid'),
+      hasHashText: /\bhash\b/i.test(html),
+    },
+    'Eporner stream information missing'
+  );
 
-      return { streams: [] };
-    }
+  return { streams: [] };
+}
 
     const convertedHash = this.hash(hash);
 
