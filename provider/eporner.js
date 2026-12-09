@@ -1,3 +1,4 @@
+
 const { load } = require('cheerio');
 const logger = require('../logger');
 const { meta } = require('../model');
@@ -35,7 +36,6 @@ const cleanText = (value) =>
     .replace(/\u00a0/g, ' ')
     .trim();
 
-
 const cleanUrl = (url, baseUrl = 'https://www.eporner.com') => {
   if (!url || typeof url !== 'string') return null;
 
@@ -57,7 +57,6 @@ const cleanUrl = (url, baseUrl = 'https://www.eporner.com') => {
     return null;
   }
 };
-
 
 class EpornerProvider extends Provider {
   constructor() {
@@ -82,13 +81,6 @@ class EpornerProvider extends Provider {
 
   /*
    * GENRE
-   *
-   * Example:
-   * 4k Porn (Most Recent)
-   * -> /cat/4k-porn/
-   *
-   * 4k Porn (Top Rated)
-   * -> /cat/4k-porn/SORT-top-rated/
    */
 
   handleGenre({ extra = {} }) {
@@ -139,7 +131,6 @@ class EpornerProvider extends Provider {
 
     const clean = url.replace(/\/+$/, '');
 
-    // Replace an existing page number.
     if (/\/\d+$/.test(clean)) {
       return `${clean.replace(/\/\d+$/, '')}/${page}/`;
     }
@@ -149,14 +140,6 @@ class EpornerProvider extends Provider {
 
   /*
    * CATALOG METADATA
-   *
-   * Eporner's normal catalog structure:
-   *
-   * div.mb
-   *   -> .mbimg
-   *   -> .mbcontent
-   *   -> a
-   *   -> img
    */
 
   getCatalogMetas(html) {
@@ -312,23 +295,46 @@ class EpornerProvider extends Provider {
    */
 
   hash(value) {
-  if (typeof value !== 'string' || value.length < 32) {
-    return '';
+    if (typeof value !== 'string' || value.length < 32) {
+      return '';
+    }
+
+    const hashValue = value.substring(0, 32);
+
+    if (!/^[a-f0-9]{32}$/i.test(hashValue)) {
+      return '';
+    }
+
+    return (
+      parseInt(hashValue.substring(0, 8), 16).toString(36) +
+      parseInt(hashValue.substring(8, 16), 16).toString(36) +
+      parseInt(hashValue.substring(16, 24), 16).toString(36) +
+      parseInt(hashValue.substring(24, 32), 16).toString(36)
+    );
   }
 
-  const hashValue = value.substring(0, 32);
+  /*
+   * PAGE-LEVEL HLS FALLBACK
+   */
 
-  if (!/^[a-f0-9]{32}$/i.test(hashValue)) {
-    return '';
+  async getPageHlsFallback(pageHlsUrl) {
+    if (!pageHlsUrl) {
+      return { streams: [] };
+    }
+
+    try {
+      return await this.getStreams({
+        videoPageUrl: pageHlsUrl,
+      });
+    } catch (error) {
+      logger.warn(
+        { message: error.message },
+        'Eporner page HLS fallback failed'
+      );
+
+      return { streams: [] };
+    }
   }
-
-  return (
-    parseInt(hashValue.substring(0, 8), 16).toString(36) +
-    parseInt(hashValue.substring(8, 16), 16).toString(36) +
-    parseInt(hashValue.substring(16, 24), 16).toString(36) +
-    parseInt(hashValue.substring(24, 32), 16).toString(36)
-  );
-}
 
   /*
    * STREAMS
@@ -342,24 +348,24 @@ class EpornerProvider extends Provider {
     }
 
     /*
-     * First try a directly exposed HLS URL.
+     * Save any directly exposed page-level HLS URL.
+     * Do not return it yet: the API may provide DASH or MP4 alternatives.
      */
+
     const hlsMatch = html.match(
       /https?:\/\/[^"'\\\s<>]+\.m3u8(?:\?[^"'\\\s<>]*)?/i
     );
 
-    if (hlsMatch?.[0]) {
-      return this.getStreams({
-        videoPageUrl: cleanUrl(hlsMatch[0], this.baseUrl),
-      });
-    }
+    const pageHlsUrl = hlsMatch?.[0]
+      ? cleanUrl(hlsMatch[0], this.baseUrl)
+      : null;
 
     /*
-     * Otherwise use Eporner's XHR API.
+     * Extract Eporner video ID and hash.
      */
-    const parsed = this.parseVideoPage({ id, html });
 
-    const { videoId, hash } = parsed.extra || {};
+    const parsed = this.parseVideoPage({ id, html });
+    const { videoId, hash } = parsed?.extra || {};
 
     if (!videoId || !hash) {
       logger.warn(
@@ -367,14 +373,23 @@ class EpornerProvider extends Provider {
         'Eporner stream information missing'
       );
 
-      return { streams: [] };
+      return this.getPageHlsFallback(pageHlsUrl);
     }
 
     const convertedHash = this.hash(hash);
 
     if (!convertedHash) {
-      return { streams: [] };
+      logger.warn(
+        { id },
+        'Eporner hash conversion failed'
+      );
+
+      return this.getPageHlsFallback(pageHlsUrl);
     }
+
+    /*
+     * Request Eporner's XHR source API.
+     */
 
     const xhrUrl =
       `${this.baseUrl}/xhr/video/${encodeURIComponent(videoId)}` +
@@ -387,118 +402,191 @@ class EpornerProvider extends Provider {
       `&embed=false` +
       `&supportedFormats=hls,dash,h265,vp9,av1,mp4`;
 
-    let data = await this.fetchJson(xhrUrl, {
-  headers: {
-    Referer: id,
-  },
-});
+    let data;
 
-if (typeof data === 'string') {
-  try {
-    data = JSON.parse(data);
-  } catch {
-    logger.warn(
-      { id },
-      'Eporner stream API returned invalid JSON'
-    );
+    try {
+      data = await this.fetchJson(xhrUrl, {
+        headers: {
+          Referer: id,
+        },
+      });
+    } catch (error) {
+      logger.warn(
+        { id, message: error.message },
+        'Eporner stream API request failed'
+      );
 
-    return { streams: [] };
-  }
-}
+      return this.getPageHlsFallback(pageHlsUrl);
+    }
 
-if (!data || typeof data !== 'object') {
-  logger.warn(
-    { id },
-    'Eporner stream API returned no usable data'
-  );
+    if (typeof data === 'string') {
+      try {
+        data = JSON.parse(data);
+      } catch {
+        logger.warn(
+          { id },
+          'Eporner stream API returned invalid JSON'
+        );
 
-  return { streams: [] };
-}
+        return this.getPageHlsFallback(pageHlsUrl);
+      }
+    }
 
-return this.selectSources(data.sources);
+    if (!data || typeof data !== 'object') {
+      logger.warn(
+        { id },
+        'Eporner stream API returned no usable data'
+      );
+
+      return this.getPageHlsFallback(pageHlsUrl);
+    }
+
+    return this.selectSources(data.sources, pageHlsUrl);
   }
 
   /*
    * SOURCE SELECTION
    *
-   * HLS first, MP4 second.
+   * Priority:
+   * 1. API HLS
+   * 2. API DASH
+   * 3. API MP4
+   * 4. Page-level HLS fallback
    */
 
-  
-selectSources(sources) {
-  if (!sources) {
-    return { streams: [] };
-  }
+  async selectSources(sources, pageHlsUrl = null) {
+    const getSourceUrls = (value) => {
+      if (!value) return [];
 
-  // Prefer HLS, retaining the existing automatic quality selection.
-  if (sources.hls) {
-    const hls =
-      sources.hls.auto?.src ||
-      Object.values(sources.hls).find(
-        source =>
-          source?.src &&
-          /\.m3u8(?:[?#]|$)/i.test(source.src)
-      )?.src;
+      if (typeof value === 'string') {
+        return [value];
+      }
 
-    if (hls) {
-      const url = cleanUrl(hls, this.baseUrl);
+      if (Array.isArray(value)) {
+        return value.flatMap(getSourceUrls);
+      }
 
-      if (url) {
-        return this.getStreams({
+      if (typeof value === 'object') {
+        if (typeof value.src === 'string') {
+          return [value.src];
+        }
+
+        return Object.values(value).flatMap(getSourceUrls);
+      }
+
+      return [];
+    };
+
+    const hlsUrl = cleanUrl(
+      getSourceUrls(sources?.hls)[0],
+      this.baseUrl
+    );
+
+    const dashUrl = cleanUrl(
+      getSourceUrls(sources?.dash)[0],
+      this.baseUrl
+    );
+
+    const mp4Urls = [
+      ...new Set(
+        getSourceUrls(sources?.mp4)
+          .map(url => cleanUrl(url, this.baseUrl))
+          .filter(Boolean)
+      ),
+    ];
+
+    let hlsFallback = null;
+
+    const trySource = async (url, format) => {
+      if (!url) return null;
+
+      try {
+        const result = await this.getStreams({
           videoPageUrl: url,
         });
+
+        const streams = result?.streams || [];
+
+        if (!streams.length) {
+          return null;
+        }
+
+        /*
+         * The shared Provider marks its direct HLS fallback
+         * with notWebReady. Keep it as a last resort while
+         * checking Eporner's alternative formats.
+         */
+
+        if (
+          format === 'hls' &&
+          streams.some(stream => stream.behaviorHints?.notWebReady)
+        ) {
+          hlsFallback ||= result;
+          return null;
+        }
+
+        return result;
+      } catch (error) {
+        logger.warn(
+          { format, message: error.message },
+          'Eporner source failed'
+        );
+
+        return null;
+      }
+    };
+
+    /*
+     * 1. API HLS
+     */
+
+    let result = await trySource(hlsUrl, 'hls');
+
+    if (result) {
+      return result;
+    }
+
+    /*
+     * 2. API DASH
+     */
+
+    result = await trySource(dashUrl, 'dash');
+
+    if (result) {
+      return result;
+    }
+
+    /*
+     * 3. API MP4 qualities
+     */
+
+    for (const mp4Url of mp4Urls) {
+      result = await trySource(mp4Url, 'mp4');
+
+      if (result) {
+        return result;
       }
     }
-  }
 
-  // Use DASH when HLS is unavailable.
-  if (sources.dash) {
-    const dash =
-      sources.dash.auto?.src ||
-      Object.values(sources.dash).find(
-        source =>
-          source?.src &&
-          /\.mpd(?:[?#]|$)/i.test(source.src)
-      )?.src;
+    /*
+     * 4. Page-level HLS, if it is a different URL.
+     */
 
-    if (dash) {
-      const url = cleanUrl(dash, this.baseUrl);
+    if (pageHlsUrl && pageHlsUrl !== hlsUrl) {
+      result = await trySource(pageHlsUrl, 'hls');
 
-      if (url) {
-        return {
-          streams: [{
-            url,
-            type: Provider.TYPE,
-            name: 'DASH',
-            behaviorHints: {
-              notWebReady: true,
-            },
-          }],
-        };
+      if (result) {
+        return result;
       }
     }
+
+    /*
+     * Use the saved direct HLS fallback only when
+     * no alternative source could be selected.
+     */
+
+    return hlsFallback || { streams: [] };
   }
-
-  // MP4 remains the final fallback.
-  if (sources.mp4) {
-    const streams = Object.values(sources.mp4)
-      .filter(mp4 => mp4?.src)
-      .map(mp4 => ({
-        url: cleanUrl(mp4.src, this.baseUrl),
-        name:
-          mp4.labelShort ||
-          mp4.label ||
-          'MP4',
-        type: Provider.TYPE,
-      }))
-      .filter(stream => stream.url);
-
-    return { streams };
-  }
-
-  return { streams: [] };
-}
-
 }
 
 module.exports = EpornerProvider.create;
