@@ -498,14 +498,7 @@ if (metaData === undefined) {
     return { streams: [] };
   }
 
-  transformStream(url, stream) {
-    return {
-      ...stream,
-      url: url.includes('hls.m3u8')
-        ? url.replace('hls.m3u8', '') + stream.url
-        : url + stream.url
-    };
-  }
+  
 }
 
 module.exports = XnxxProvider.create;

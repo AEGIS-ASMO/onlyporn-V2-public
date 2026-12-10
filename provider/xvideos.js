@@ -463,14 +463,7 @@ if (!s.url.startsWith('http') && metaData.videoPageUrl) {
     return { streams: [] };    
   }    
   
-  transformStream(url, stream) {    
-    return {    
-      ...stream,    
-      url: url.includes('hls.m3u8')    
-        ? url.replace('hls.m3u8', '') + stream.url // ✅ ALWAYS build full URL    
-        : url + stream.url    
-    };    
-  }    
+      
 }    
   
 module.exports = XvideosProvider.create;
