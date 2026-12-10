@@ -284,13 +284,59 @@ try {
   // JSON-LD is optional; continue with player URL extraction.
 }  
   
-const videoMatch =
-  html.match(REGEX.videoHLS) ||
-  html.match(REGEX.videoHigh) ||
-  html.match(REGEX.videoLow);
+const videoSources = [
+  {
+    format: 'HLS',
+    label: 'HLS',
+    match: html.match(REGEX.videoHLS),
+  },
+  {
+    format: 'MP4',
+    label: 'High',
+    match: html.match(REGEX.videoHigh),
+  },
+  {
+    format: 'MP4',
+    label: 'Low',
+    match: html.match(REGEX.videoLow),
+  },
+]
+  .filter(source => source.match?.[1])
+  .map(source => {
+    try {
+      const url = new URL(
+        this.cleanUrl(source.match[1]),
+        id
+      );
 
+      if (!['http:', 'https:'].includes(url.protocol)) {
+        return null;
+      }
 
-const videoPageUrl = videoMatch?.[1] || jsonContentUrl;  
+      return {
+        url: url.href,
+        format: source.format,
+        label: source.label,
+      };
+    } catch {
+      return null;
+    }
+  })
+  .filter(Boolean);
+
+let videoPageUrl =
+  videoSources[0]?.url || jsonContentUrl || null;
+
+if (videoPageUrl) {
+  try {
+    videoPageUrl = new URL(
+      this.cleanUrl(videoPageUrl),
+      id
+    ).href;
+  } catch {
+    videoPageUrl = null;
+  }
+}  
   
 const isBroken =
   !videoPageUrl &&
@@ -386,82 +432,134 @@ let background = resolvePoster(
   
   logger.debug({ videoPageUrl, poster }, 'XVideos FINAL extraction');  
   
-  return {  
-    metaResponse,  
-    videoPageUrl  
-  };  
+  return {
+  metaResponse,
+  videoPageUrl,
+  videoSources,
+};  
 }    
   
   async processStreams({ id }) {
-
   let metaData = metaCache.get(id);
 
-if (metaData === undefined) {
-  const html = await this.fetchHtml(id);
+  if (metaData === undefined) {
+    const html = await this.fetchHtml(id);
 
-  metaData = this.parseVideoPage({
-    id,
-    html,
+    metaData = this.parseVideoPage({
+      id,
+      html,
+    });
+
+    if (
+      html &&
+      metaData?.metaResponse &&
+      metaData.metaResponse.name !== 'Unavailable Video'
+    ) {
+      metaCache.set(id, metaData);
+    }
+  }
+
+  if (!metaData) {
+    return { streams: [] };
+  }
+
+  // Use every source extracted from the player.
+  // Retain the JSON-LD fallback if player URLs are unavailable.
+  const sources = metaData.videoSources?.length
+    ? metaData.videoSources
+    : metaData.videoPageUrl
+      ? [{
+          url: metaData.videoPageUrl,
+          format: 'UNKNOWN',
+          label: 'Source',
+        }]
+      : [];
+
+  if (!sources.length) {
+    return { streams: [] };
+  }
+
+  logger.debug({
+    sourceCount: sources.length,
+    formats: sources.map(source => source.format),
+  }, 'XVideos available source formats');
+
+  // Resolve every source independently.
+  const results = await Promise.all(
+    sources.map(async source => {
+      try {
+        const result = await super.getStreams({
+          videoPageUrl: source.url,
+        });
+
+        return (result?.streams || []).map(stream => {
+          if (source.format === 'MP4') {
+            return {
+              ...stream,
+              name: `XVideos ${source.label} MP4`,
+            };
+          }
+
+          if (source.format === 'HLS') {
+            const quality = stream.resolution || stream.name || 'HLS';
+
+            return {
+              ...stream,
+              name: `XVideos ${quality} HLS`,
+            };
+          }
+
+          return stream;
+        });
+      } catch (error) {
+        logger.warn({
+          format: source.format,
+          error: error.message,
+        }, 'XVideos source extraction failed');
+
+        return [];
+      }
+    })
+  );
+
+  // Combine results and remove duplicate URLs.
+  const seen = new Set();
+
+  const streams = results
+    .flat()
+    .filter(stream => {
+      if (!stream?.url || seen.has(stream.url)) {
+        return false;
+      }
+
+      seen.add(stream.url);
+      return true;
+    });
+
+  // Rank streams using actual HLS metadata when available.
+  // Do not invent resolutions for direct MP4 sources.
+  streams.sort((a, b) => {
+    const heightA = Number(a.height) || 0;
+    const heightB = Number(b.height) || 0;
+
+    if (heightA !== heightB) {
+      return heightB - heightA;
+    }
+
+    const bandwidthA = Number(a.bandwidth) || 0;
+    const bandwidthB = Number(b.bandwidth) || 0;
+
+    return bandwidthB - bandwidthA;
   });
 
-  if (
-    html &&
-    metaData?.metaResponse &&
-    metaData.metaResponse.name !== 'Unavailable Video'
-  ) {
-    metaCache.set(id, metaData);
-  }
-}
+  logger.info({
+    totalStreams: streams.length,
+    resolutions: streams.map(stream => stream.resolution || 'unknown'),
+    names: streams.map(stream => stream.name),
+  }, 'XVideos final streams');
 
-  logger.debug({ videoPageUrl: metaData.videoPageUrl }, 'XVideos stream source');
-
-  let streamsResponse = await super.getStreams(metaData);    
-  
-    /* =========================    
-       🔥 FIX LOW QUALITY ISSUE    
-    ========================= */    
-    if (streamsResponse?.streams?.length) {    
-  
-  streamsResponse.streams = streamsResponse.streams.map(s => {    
-  
-    // ✅ SAFE RESOLUTION FALLBACK    
-    const match = s.url?.match(/(\d{3,4})p/);    
-const resolution =    
-  s.resolution ||    
-  (match ? match[1] + 'p' : null) ||    
-  'unknown';    
-  
-    // ✅ SAFE URL BUILD (DO NOT BREAK PATH)    
-    let finalUrl = s.url;    
-  
-if (!s.url.startsWith('http') && metaData.videoPageUrl) {    
-  const base = metaData.videoPageUrl.substring(    
-    0,    
-    metaData.videoPageUrl.lastIndexOf('/') + 1    
-  );    
-  finalUrl = base + s.url;    
+  return { streams };
 }    
-  
-    return {    
-      ...s,    
-      url: finalUrl,    
-      name: `XVideos ${resolution}`,    
-      quality: resolution    
-    };    
-  });    
-  
-  // ✅ SORT PROPERLY    
-  streamsResponse.streams.sort((a, b) => {    
-    const getNum = (r) => parseInt(r) || 0;    
-    return getNum(b.quality) - getNum(a.quality);    
-  });    
-  
-  return streamsResponse;    
-}    
-  
-        
-    return { streams: [] };    
-  }    
   
       
 }    
