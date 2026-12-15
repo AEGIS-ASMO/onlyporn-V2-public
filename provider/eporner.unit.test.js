@@ -85,9 +85,9 @@ test('Eporner retains HLS, DASH and MP4 alternatives', async () => {
 
   assert.equal(result.streams.length, 3);
 
-  assert.deepEqual(
+    assert.deepEqual(
     result.streams.map(stream => stream.name),
-    ['HLS', 'DASH', '1080p']
+    ['HLS', 'DASH', '1080p · MP4']
   );
 });
 
