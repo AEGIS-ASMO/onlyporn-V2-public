@@ -542,7 +542,36 @@ async selectSources(sources) {
   }
 
   const streams = [];
-
+logger.info({
+  sourceTypes: Object.keys(sources),
+  sourceDetails: Object.fromEntries(
+    Object.entries(sources).map(([type, value]) => [
+      type,
+      value && typeof value === 'object'
+        ? Object.fromEntries(
+            Object.entries(value).map(([quality, source]) => [
+              quality,
+              source && typeof source === 'object'
+                ? {
+                    keys: Object.keys(source),
+                    label: source.label,
+                    labelShort: source.labelShort,
+                    format: source.format,
+                    codec: source.codec,
+                    codecs: source.codecs,
+                    width: source.width,
+                    height: source.height,
+                    resolution: source.resolution,
+                    bandwidth: source.bandwidth,
+                    hasSrc: Boolean(source.src),
+                  }
+                : typeof source,
+            ])
+          )
+        : typeof value,
+    ])
+  ),
+}, 'Eporner API source structure');
   // 1. HLS: retain the existing automatic quality selection.
   if (sources.hls) {
     const hls =
