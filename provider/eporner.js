@@ -466,12 +466,41 @@ async processStreams({ id }) {
   try {
     const apiResult = await this.selectSources(data.sources);
 
+const combinedStreams = this.dedupeStreams([
+  ...pageStreams,
+  ...(apiResult?.streams || []),
+]);
+
+const describeStreams = streams =>
+  streams.map(stream => {
+    let parsedUrl;
+
+    try {
+      parsedUrl = new URL(stream.url);
+    } catch {
+      parsedUrl = null;
+    }
+
     return {
-      streams: this.dedupeStreams([
-        ...pageStreams,
-        ...(apiResult?.streams || []),
-      ]),
+      name: stream.name,
+      resolution: stream.resolution,
+      height: stream.height,
+      codecs: stream.codecs,
+      bandwidth: stream.bandwidth,
+      averageBandwidth: stream.averageBandwidth,
+      frameRate: stream.frameRate,
+      host: parsedUrl?.hostname,
+      path: parsedUrl?.pathname,
     };
+  });
+
+logger.info({
+  pageHls: describeStreams(pageStreams),
+  apiStreams: describeStreams(apiResult?.streams || []),
+  combined: describeStreams(combinedStreams),
+}, 'Eporner stream comparison');
+
+return { streams: combinedStreams };
   } catch (error) {
     logger.warn(
       { id, error: error.message },
