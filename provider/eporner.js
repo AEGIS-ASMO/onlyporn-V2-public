@@ -334,97 +334,170 @@ class EpornerProvider extends Provider {
    * STREAMS
    */
 
-  async processStreams({ id }) {
-    const html = await this.fetchHtml(id);
 
-    if (!html) {
-      return { streams: [] };
-    }
 
-    /*
-     * First try a directly exposed HLS URL.
-     */
-    const hlsMatch = html.match(
-      /https?:\/\/[^"'\\\s<>]+\.m3u8(?:\?[^"'\\\s<>]*)?/i
-    );
+async processStreams({ id }) {
+  const html = await this.fetchHtml(id);
 
-    if (hlsMatch?.[0]) {
-      return this.getStreams({
-        videoPageUrl: cleanUrl(hlsMatch[0], this.baseUrl),
-      });
-    }
+  if (!html) {
+    return { streams: [] };
+  }
 
-    /*
-     * Otherwise use Eporner's XHR API.
-     */
-    const parsed = this.parseVideoPage({ id, html });
-
-const { videoId, hash } = parsed.extra || {};
-
-if (!videoId || !hash) {
-  logger.warn(
-    {
-      id,
-      hasVideoId: Boolean(videoId),
-      hasHash: Boolean(hash),
-      hasPlayerObject: html.includes('EP.video'),
-      hasPlayerHash: html.includes('player.hash'),
-      hasPlayerVid: html.includes('player.vid'),
-      hasHashText: /\bhash\b/i.test(html),
-    },
-    'Eporner stream information missing'
+  // Start direct page HLS extraction immediately.
+  const hlsMatch = html.match(
+    /https?:\/\/[^"'\\\s<>]+\.m3u8(?:\?[^"'\\\s<>]*)?/i
   );
 
-  return { streams: [] };
-}
-
-    const convertedHash = this.hash(hash);
-
-    if (!convertedHash) {
-      return { streams: [] };
+  const pageHlsPromise = (async () => {
+    if (!hlsMatch?.[0]) {
+      return [];
     }
 
-    const xhrUrl =
-      `${this.baseUrl}/xhr/video/${encodeURIComponent(videoId)}` +
-      `?hash=${encodeURIComponent(convertedHash)}` +
-      `&domain=www.eporner.com` +
-      `&pixelRatio=2` +
-      `&playerWidth=0` +
-      `&playerHeight=0` +
-      `&fallback=false` +
-      `&embed=false` +
-      `&supportedFormats=hls,dash,h265,vp9,av1,mp4`;
+    const url = cleanUrl(hlsMatch[0], this.baseUrl);
 
-    let data = await this.fetchJson(xhrUrl, {
+    if (!url) {
+      return [];
+    }
+
+    try {
+      const result = await this.getStreams({
+        videoPageUrl: url,
+      });
+
+      return result?.streams || [];
+    } catch (error) {
+      logger.warn(
+        { id, error: error.message },
+        'Eporner page HLS extraction failed'
+      );
+
+      return [];
+    }
+  })();
+
+  // Parse API credentials while page HLS extraction is running.
+  const parsed = this.parseVideoPage({ id, html });
+  const { videoId, hash } = parsed.extra || {};
+
+  if (!videoId || !hash) {
+    logger.warn(
+      {
+        id,
+        hasVideoId: Boolean(videoId),
+        hasHash: Boolean(hash),
+        hasPlayerObject: html.includes('EP.video'),
+        hasPlayerHash: html.includes('player.hash'),
+        hasPlayerVid: html.includes('player.vid'),
+        hasHashText: /\bhash\b/i.test(html),
+      },
+      'Eporner stream information missing'
+    );
+
+    return {
+      streams: this.dedupeStreams(await pageHlsPromise),
+    };
+  }
+
+  const convertedHash = this.hash(hash);
+
+  if (!convertedHash) {
+    return {
+      streams: this.dedupeStreams(await pageHlsPromise),
+    };
+  }
+
+  const xhrUrl =
+    `${this.baseUrl}/xhr/video/${encodeURIComponent(videoId)}` +
+    `?hash=${encodeURIComponent(convertedHash)}` +
+    `&domain=www.eporner.com` +
+    `&pixelRatio=2` +
+    `&playerWidth=0` +
+    `&playerHeight=0` +
+    `&fallback=false` +
+    `&embed=false` +
+    `&supportedFormats=hls,dash,h265,vp9,av1,mp4`;
+
+  // Run the API request concurrently with page HLS extraction.
+  const [pageStreams, apiData] = await Promise.all([
+    pageHlsPromise,
+    this.fetchJson(xhrUrl, {
   headers: {
     Referer: id,
   },
-});
-
-if (typeof data === 'string') {
-  try {
-    data = JSON.parse(data);
-  } catch {
-    logger.warn(
-      { id },
-      'Eporner stream API returned invalid JSON'
-    );
-
-    return { streams: [] };
-  }
-}
-
-if (!data || typeof data !== 'object') {
+}).catch(error => {
   logger.warn(
-    { id },
-    'Eporner stream API returned no usable data'
+    { id, error: error.message },
+    'Eporner API request failed'
   );
 
-  return { streams: [] };
+  return null;
+}),
+  ]);
+
+  let data = apiData;
+
+  if (typeof data === 'string') {
+    try {
+      data = JSON.parse(data);
+    } catch {
+      logger.warn(
+        { id },
+        'Eporner stream API returned invalid JSON'
+      );
+
+      return {
+        streams: this.dedupeStreams(pageStreams),
+      };
+    }
+  }
+
+  if (!data || typeof data !== 'object') {
+    logger.warn(
+      { id },
+      'Eporner stream API returned no usable data'
+    );
+
+    return {
+      streams: this.dedupeStreams(pageStreams),
+    };
+  }
+
+  // Extract API-provided HLS, DASH and MP4 alternatives.
+  try {
+    const apiResult = await this.selectSources(data.sources);
+
+    return {
+      streams: this.dedupeStreams([
+        ...pageStreams,
+        ...(apiResult?.streams || []),
+      ]),
+    };
+  } catch (error) {
+    logger.warn(
+      { id, error: error.message },
+      'Eporner API source extraction failed'
+    );
+
+    return {
+      streams: this.dedupeStreams(pageStreams),
+    };
+  }
 }
 
-return this.selectSources(data.sources);
-  }
+
+dedupeStreams(streams) {
+  const seen = new Set();
+
+  return streams.filter(stream => {
+    if (!stream?.url || seen.has(stream.url)) {
+      return false;
+    }
+
+    seen.add(stream.url);
+    return true;
+  });
+}
+
 
   /*
    * SOURCE SELECTION
@@ -432,13 +505,16 @@ return this.selectSources(data.sources);
    * HLS first, MP4 second.
    */
 
-  
-selectSources(sources) {
-  if (!sources) {
+
+
+async selectSources(sources) {
+  if (!sources || typeof sources !== 'object') {
     return { streams: [] };
   }
 
-  // Prefer HLS, retaining the existing automatic quality selection.
+  const streams = [];
+
+  // 1. HLS: retain the existing automatic quality selection.
   if (sources.hls) {
     const hls =
       sources.hls.auto?.src ||
@@ -452,14 +528,23 @@ selectSources(sources) {
       const url = cleanUrl(hls, this.baseUrl);
 
       if (url) {
-        return this.getStreams({
-          videoPageUrl: url,
-        });
+        try {
+  const result = await this.getStreams({
+    videoPageUrl: url,
+  });
+
+  streams.push(...(result?.streams || []));
+} catch (error) {
+  logger.warn(
+    { url, error: error.message },
+    'Eporner API HLS extraction failed'
+  );
+}
       }
     }
   }
 
-  // Use DASH when HLS is unavailable.
+  // 2. DASH: retain as an alternative.
   if (sources.dash) {
     const dash =
       sources.dash.auto?.src ||
@@ -473,39 +558,40 @@ selectSources(sources) {
       const url = cleanUrl(dash, this.baseUrl);
 
       if (url) {
-        return {
-          streams: [{
-            url,
-            type: Provider.TYPE,
-            name: 'DASH',
-            behaviorHints: {
-              notWebReady: true,
-            },
-          }],
-        };
+        streams.push({
+          url,
+          type: Provider.TYPE,
+          name: 'DASH',
+          behaviorHints: {
+            notWebReady: true,
+          },
+        });
       }
     }
   }
 
-  // MP4 remains the final fallback.
+  // 3. MP4: retain all available alternatives.
   if (sources.mp4) {
-    const streams = Object.values(sources.mp4)
-      .filter(mp4 => mp4?.src)
-      .map(mp4 => ({
-        url: cleanUrl(mp4.src, this.baseUrl),
+    const mp4Streams = Object.values(sources.mp4)
+      .filter(source => source?.src)
+      .map(source => ({
+        url: cleanUrl(source.src, this.baseUrl),
         name:
-          mp4.labelShort ||
-          mp4.label ||
+          source.labelShort ||
+          source.label ||
           'MP4',
         type: Provider.TYPE,
       }))
       .filter(stream => stream.url);
 
-    return { streams };
+    streams.push(...mp4Streams);
   }
 
-  return { streams: [] };
+  return {
+    streams: this.dedupeStreams(streams),
+  };
 }
+
 
 }
 

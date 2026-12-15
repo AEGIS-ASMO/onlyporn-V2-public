@@ -81,7 +81,7 @@ getMode(catalogId = '') {
   return ''; // trending = homepage
 }
 
-  
+
 async fetchHtml(url) {
   const cached = htmlCache.get(url);
 
@@ -394,7 +394,7 @@ metadataList.push(
     return metadataList;
   }
 
-  
+
 async getMetadata(args) {
   let { id } = args;
 
@@ -464,23 +464,29 @@ async getMetadata(args) {
     );
   }
 
-  transformStream(baseUrl, stream) {
-    let resolvedUrl = stream.url;
-    try {
-      resolvedUrl = new URL(stream.url, baseUrl).href;
-    } catch (error) {
-      logger.warn({ error: error.message }, 'Invalid XHamster variant URL');
-    }
-    return {
-      ...stream,
-      url: resolvedUrl,
-      headers: {
-        Referer: 'https://xhamster.com/',
-        Origin: 'https://xhamster.com',
-        'User-Agent': 'Mozilla/5.0',
+
+transformStream(baseUrl, stream) {
+  const headers = {
+    Referer: 'https://xhamster.com/',
+    Origin: 'https://xhamster.com',
+    'User-Agent': 'Mozilla/5.0',
+  };
+
+  return super.transformStream(baseUrl, {
+    ...stream,
+    behaviorHints: {
+      ...stream?.behaviorHints,
+      proxyHeaders: {
+        ...stream?.behaviorHints?.proxyHeaders,
+        request: {
+          ...stream?.behaviorHints?.proxyHeaders?.request,
+          ...headers,
+        },
       },
-    };
-  }
+    },
+  });
+}
+
 }
 
 module.exports = XhamsterProvider.create;
