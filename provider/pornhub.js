@@ -314,8 +314,13 @@ class PornhubProvider extends Provider {
     );
     if (specialEntry) {
       const url = new URL(specialEntry[1], this.baseUrl);
-      if (url.pathname.startsWith('/video/') ||
-          url.pathname === '/categories/college') {
+      if (url.pathname.startsWith('/video/search')) {
+        // Search pages use Most Recent; the Newest sort is not valid here.
+        url.searchParams.set('o', 'mr');
+      } else if (
+        url.pathname.startsWith('/video/') ||
+        url.pathname === '/categories/college'
+      ) {
         url.searchParams.set('o', 'cm');
       }
       return url.href;

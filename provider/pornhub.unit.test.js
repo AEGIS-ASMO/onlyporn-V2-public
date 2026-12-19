@@ -206,15 +206,15 @@ test('Pornhub keeps selected categories first and sorting pages at the bottom of
   }
 
   const specialCategoryRoutes = {
-    AI: 'https://www.pornhub.org/video/search?search=ai&o=cm',
-    Deepthroat: 'https://www.pornhub.org/video/search?search=deepthroat&o=cm',
+    AI: 'https://www.pornhub.org/video/search?search=ai&o=mr',
+    Deepthroat: 'https://www.pornhub.org/video/search?search=deepthroat&o=mr',
     'College (18+)': 'https://www.pornhub.org/categories/college?o=cm',
   };
   for (const [genre, expectedUrl] of Object.entries(specialCategoryRoutes)) {
     assert.equal(
       provider.handleGenre({ extra: { genre } }),
       expectedUrl,
-      genre + ' should use its observed special route with Newest default'
+      genre + ' should use its route-appropriate default sorting'
     );
   }
 
