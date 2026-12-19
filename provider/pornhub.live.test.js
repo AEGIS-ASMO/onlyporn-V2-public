@@ -3,10 +3,11 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const createPornhub = require('./pornhub');
+const { assertPlayableStreams } = require('./live-test-helpers');
 
 test(
   'Pornhub live catalog, search, category, metadata and HLS/MP4 integration',
-  { skip: process.env.LIVE_PORNHUB_TESTS !== 'true' },
+  { skip: process.env.LIVE_PROVIDER_TESTS !== 'true' },
   async () => {
     const provider = createPornhub();
 
@@ -82,8 +83,7 @@ test(
     assert.equal(metadata.id, videoUrl);
 
     const result = await provider.processStreams({ id: videoUrl });
-    assert.ok(result.streams.length > 0, 'Pornhub returned no playable streams');
-
+    assertPlayableStreams(result.streams, 'Pornhub');
     const hls = result.streams.filter(stream => /HLS/i.test(stream.name));
     const mp4 = result.streams.filter(stream => /MP4/i.test(stream.name));
     assert.ok(hls.length > 0, 'Pornhub returned no HLS alternatives');

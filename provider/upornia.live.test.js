@@ -3,10 +3,11 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const createUpornia = require('./upornia');
+const { assertPlayableStreams } = require('./live-test-helpers');
 
 test(
   'Upornia live newest, search, category, metadata and MP4 integration',
-  { skip: process.env.LIVE_UPORNIA_TESTS !== 'true' },
+  { skip: process.env.LIVE_PROVIDER_TESTS !== 'true' },
   async () => {
     const provider = createUpornia();
 
@@ -46,8 +47,7 @@ test(
     assert.equal(metadata.id, videoUrl);
 
     const result = await provider.processStreams({ id: videoUrl });
-    assert.ok(result.streams.length > 0, 'Upornia player API returned no MP4');
-
+    assertPlayableStreams(result.streams, 'Upornia');
     for (const stream of result.streams) {
       const url = new URL(stream.url);
       assert.equal(url.hostname, 'www.upornia.com');

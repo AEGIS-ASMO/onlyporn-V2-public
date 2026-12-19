@@ -172,3 +172,53 @@ test('XHamster keeps the 60FPS filter and existing search route', () => {
     'https://xhamster.com/search/two%20words/'
   );
 });
+
+test('XHamster parses the embedded player source and video metadata', () => {
+  const testProvider = createXhamster();
+  const pageUrl = 'https://xhamster.com/videos/sample-video';
+  const streamUrl = 'https://cdn.example.com/xhamster/master.m3u8';
+  const payload = {
+    videoEntity: { title: 'Sample XHamster video' },
+    videoModel: {
+      description: 'Sample description',
+      thumbURL: 'https://images.example.com/xhamster-poster.jpg',
+    },
+    xplayerSettings: {
+      sources: { hls: { h264: { url: streamUrl } } },
+    },
+  };
+
+  const parsed = testProvider.parseVideoPage({
+    id: pageUrl,
+    html: 'window.initials = ' + JSON.stringify(payload) + ';',
+  });
+
+  assert.equal(parsed.id, pageUrl);
+  assert.equal(parsed.name, 'Sample XHamster video');
+  assert.equal(parsed.description, 'Sample description');
+  assert.equal(parsed.poster, 'https://images.example.com/xhamster-poster.jpg');
+  assert.equal(parsed.videoPageUrl, streamUrl);
+});
+
+test('XHamster stream transformation resolves URLs and preserves playback headers', () => {
+  const testProvider = createXhamster();
+  const stream = testProvider.transformStream(
+    'https://cdn.example.com/xhamster/master.m3u8',
+    {
+      type: 'movie',
+      url: '../720/index.m3u8',
+      name: '720p',
+      behaviorHints: {
+        notWebReady: true,
+        proxyHeaders: { request: { 'X-Test-Header': 'preserved' } },
+      },
+    }
+  );
+
+  assert.equal(stream.url, 'https://cdn.example.com/720/index.m3u8');
+  assert.equal(stream.behaviorHints.notWebReady, true);
+  assert.equal(stream.behaviorHints.proxyHeaders.request.Referer, 'https://xhamster.com/');
+  assert.equal(stream.behaviorHints.proxyHeaders.request.Origin, 'https://xhamster.com');
+  assert.equal(stream.behaviorHints.proxyHeaders.request['User-Agent'], 'Mozilla/5.0');
+  assert.equal(stream.behaviorHints.proxyHeaders.request['X-Test-Header'], 'preserved');
+});

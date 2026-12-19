@@ -3,10 +3,11 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const createTube8 = require('./tube8');
+const { assertPlayableStreams } = require('./live-test-helpers');
 
 test(
   'Tube8 live catalog, metadata and HLS/MP4 stream integration',
-  { skip: process.env.LIVE_TUBE8_TESTS !== 'true' },
+  { skip: process.env.LIVE_PROVIDER_TESTS !== 'true' },
   async () => {
     const provider = createTube8();
     const catalog = await provider.handleCatalog({
@@ -51,9 +52,7 @@ test(
     assert.ok(metadata.name, 'Tube8 metadata title is missing');
 
     const result = await provider.processStreams({ id: videoUrl });
-    assert.ok(Array.isArray(result.streams));
-    assert.ok(result.streams.length > 0, 'Tube8 returned no streams');
-
+    assertPlayableStreams(result.streams, 'Tube8');
     const hls = result.streams.filter(stream => /HLS/i.test(stream.name));
     const mp4 = result.streams.filter(stream => /MP4/i.test(stream.name));
     assert.ok(hls.length > 0, 'Tube8 returned no HLS alternatives');

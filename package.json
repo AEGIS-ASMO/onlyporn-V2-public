@@ -7,14 +7,12 @@
     "start": "node server.js",
     "web": "LOG_ENABLED=true LOG_LEVEL=info npm start -- --launch",
     "app": "LOG_ENABLED=true LOG_LEVEL=info npm start -- --install",
-    "test": "node --test",
-    "dev": "LOG_ENABLED=true LOG_LEVEL=info node --watch server.js",
+    "test": "npm run test:unit",
     "test:unit": "node --test utils/*.test.js provider/*.unit.test.js",
-    "lint": "eslint .",
-    "test:integration": "LIVE_PROVIDER_TESTS=true node --test provider/provider.test.js",
-    "test:integration:tube8": "LIVE_TUBE8_TESTS=true node --test provider/tube8.live.test.js",
-    "test:integration:upornia": "LIVE_UPORNIA_TESTS=true node --test provider/upornia.live.test.js",
-    "test:integration:pornhub": "LIVE_PORNHUB_TESTS=true node --test provider/pornhub.live.test.js"
+    "test:integration": "node scripts/run-provider-integration.js",
+    "test:all": "npm run lint && npm run test:unit && npm run test:integration",
+    "dev": "LOG_ENABLED=true LOG_LEVEL=info node --watch server.js",
+    "lint": "eslint ."
   },
   "dependencies": {
     "axios": "^1.13.6",
