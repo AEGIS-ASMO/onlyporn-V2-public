@@ -4,7 +4,7 @@
 
 OnlyPorn V2 is an independently maintained continuation of the original [OnlyPorn addon by Mast3rCh1ef](https://github.com/Mast3rCh1ef/onlyporn).
 
-V2 was created after the original project had become stale and its website integrations were no longer being kept up to date with changes across the supported sites. The original addon provided a useful foundation, but outdated domains, inconsistent catalog loading, limited pagination and providers that no longer returned reliable results made an independently maintained continuation necessary.
+I started V2 after the original repository had effectively been abandoned and was no longer receiving the maintenance needed to keep its website integrations working as those sites changed. The original addon provided a useful foundation, but outdated domains, inconsistent catalog loading, limited pagination and providers that no longer returned reliable results made an independently maintained continuation necessary.
 
 The aim was not simply to patch the old code or add as many websites as possible. V2 is a substantial rework focused on maintaining working integrations, improving source extraction and playback compatibility, preserving genuine quality alternatives, reducing unnecessary network requests and making the codebase easier to maintain as upstream websites change. It remains an independent project, developed and maintained separately from the original repository.
 
