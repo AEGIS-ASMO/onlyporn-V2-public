@@ -57,16 +57,16 @@ V2 currently maintains ten active providers:
 
 | Provider | Original status | V2 status |
 |---|---|---|
-| Eporner | Active | Active — expanded source extraction and fallback handling |
-| XHamster | Active | Active — revised catalog feeds, filtering, pagination and request handling |
-| XVideos | Not part of the original active provider loader | Active — retained and maintained |
-| XNXX | Not part of the original active provider loader | Active — retained and maintained |
-| TNAFlix | Not part of the original active provider loader | Active — integrated; user-confirmed working |
-| RedTube | Not part of the original active provider loader | Active — integrated; playback headers addressed and user-confirmed working |
-| YouPorn | Not part of the original active provider loader | Active — integrated; user-confirmed working |
-| Tube8 | Not part of the original active provider loader | Active — integrated; Stremio playback confirmed on staging |
-| Upornia | Not part of the original active provider loader | Active — live provider checks passed; Stremio playback confirmation pending |
-| Pornhub | Not part of the original active provider loader | Active — live provider checks passed; Stremio playback confirmation pending |
+| Eporner | Active | Active |
+| XHamster | Active | Active |
+| XVideos | Not part of the original active provider loader | Active |
+| XNXX | Not part of the original active provider loader | Active |
+| TNAFlix | Not part of the original active provider loader | Active |
+| RedTube | Not part of the original active provider loader | Active |
+| YouPorn | Not part of the original active provider loader | Active |
+| Tube8 | Not part of the original active provider loader | Active |
+| Upornia | Not part of the original active provider loader | Active |
+| Pornhub | Not part of the original active provider loader | Active |
 | Porntrex | Active | Removed |
 | MissAV | Active | Removed |
 | SpankBang | Active | Removed |
@@ -150,8 +150,6 @@ The provider currently includes:
 - HLS variant expansion through the shared playlist parser, while retaining separate DASH and MP4 alternatives.
 - Quality labels only when a resolution is actually present in source attributes, URLs or the HLS manifest.
 
-**Validation status:** catalog routes, search handling, metadata and the available HLS/DASH/MP4 extraction paths have been implemented and tested. The user has confirmed that TNAFlix works in Stremio.
-
 ### XNXX — new active provider integration
 
 XNXX is now part of the active provider lineup.
@@ -180,7 +178,7 @@ The implementation includes:
 - URL and CDN validation.
 - Source-site playback headers for requests that require them.
 
-A key playback correction was to attach the source site's User-Agent, video-page Referer and Origin through Stremio's request proxy headers, and mark the streams as not web-ready. The user confirmed that RedTube playback works in Stremio.
+A key playback compatibility measure is attaching the source site's User-Agent, video-page Referer and Origin through Stremio's request proxy headers, and marking the streams as not web-ready.
 
 ### YouPorn — new provider integration
 
@@ -195,11 +193,9 @@ The provider includes:
 - Preservation of available quality alternatives.
 - Source-site playback headers and best-first stream ordering.
 
-The user confirmed that YouPorn playback works in Stremio.
-
 ### Tube8 — new provider integration
 
-Tube8 was added after live inspection confirmed public media-definition endpoints with multiple HLS and MP4 alternatives.
+Tube8 uses the site's public media-definition endpoints to retrieve HLS and MP4 alternatives.
 
 The provider includes:
 
@@ -209,8 +205,6 @@ The provider includes:
 - Metadata extraction and media-definition endpoint handling.
 - HLS and MP4 quality alternatives, filtered to the expected media CDN.
 - Source-page request headers for catalog, metadata and playback requests.
-
-Live checks confirmed HLS variants at 1080p, 720p, 480p and 240p, with matching measured resolutions. The user installed the staging addon and confirmed Tube8 playback in Stremio.
 
 ### Upornia — new provider integration
 
@@ -225,8 +219,6 @@ The provider includes:
 - The site's encoded media URL handling and direct MP4 stream extraction.
 - Source-page playback headers and validation of returned media URLs.
 
-The live integration test passed for newest catalog pages, search, category listings, metadata and stream extraction. Stremio playback confirmation has not yet been recorded.
-
 ### Pornhub — new provider integration
 
 Pornhub was added with catalog, metadata and stream handling based on its current public listing and player endpoints.
@@ -239,8 +231,6 @@ The provider includes:
 - Metadata and tag extraction.
 - HLS and MP4 source discovery with CDN validation.
 - Multiple quality alternatives, source-site playback headers and best-first ordering.
-
-The live integration test passed for the catalog, pagination, search, category listings, metadata and eight stream alternatives across HLS and MP4. Stremio playback confirmation remains pending.
 
 ---
 
