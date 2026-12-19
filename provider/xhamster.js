@@ -45,14 +45,9 @@ function isUsablePayload(url, body) {
 }
 
 const pathMappings = {
-  'Best (Daily)': '/best',
-  'Best (Weekly)': '/best/weekly',
-  'Best (Monthly)': '/best/monthly',
-  'Best (2026)': '/best/year-2026',
-  'Best (2025)': '/best/year-2025',
-  'Best (2024)': '/best/year-2024',
-  'Best (2023)': '/best/year-2023',
-  'Best (2022)': '/best/year-2022',
+  'Best (Daily)': '/4k/best/daily',
+  'Best (Weekly)': '/4k/best/weekly',
+  'Best (Monthly)': '/4k/best/monthly',
 };
 
 class XhamsterProvider extends Provider {
@@ -68,19 +63,12 @@ class XhamsterProvider extends Provider {
   toSlug(str) {
     return str
       .toLowerCase()
+      .replace(/\s*&\s*/g, '-')
       .replace(/\s+/g, '-')
-      .replace(/&/g, '')
-      .replace(/[^a-z0-9-]/g, '');
+      .replace(/[^a-z0-9-]/g, '')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '');
   }
-
-getMode(catalogId = '') {
-  const id = catalogId.toLowerCase();
-
-  if (id.includes('best')) return 'best';
-
-  return ''; // trending = homepage
-}
-
 
 async fetchHtml(url) {
   const cached = htmlCache.get(url);
@@ -214,52 +202,70 @@ async fetchHtml(url) {
 }
 
 
-  getInitialUrl(catalogId) {
-  const mode = this.getMode(catalogId);
-
-  return mode
-    ? `${this.baseUrl}/${mode}`
-    : this.baseUrl;
-}
+  getInitialUrl() {
+    return `${this.baseUrl}/4k/newest`;
+  }
 
   handleSearch({ extra: { search: keyword } }) {
     return `${this.baseUrl}/search/${encodeURIComponent(keyword)}/`;
   }
 
-  handleGenre({ id, extra: { genre } }) {
-  const mode = this.getMode(id);
+  handleGenre({ extra: { genre } }) {
+    if (!genre) return this.getInitialUrl();
 
-  if (!genre) return this.getInitialUrl(id);
+    const slug = this.toSlug(genre);
 
-  const slug = this.toSlug(genre);
+    // 60FPS is a filter on the 4K Newest feed, not a separate category.
+    if (slug === '60fps') {
+      return `${this.baseUrl}/4k/newest?fps=60`;
+    }
 
-  // 🔥 SPECIAL CASES
-  if (slug === '4k') {
-    return mode
-      ? `${this.baseUrl}/4k/${mode}`
-      : `${this.baseUrl}/4k`;
+    // Trending is the unqualified 4K feed.
+    if (slug === 'trending') {
+      return `${this.baseUrl}/4k`;
+    }
+
+    if (pathMappings[genre]) {
+      return this.baseUrl + pathMappings[genre];
+    }
+
+    return `${this.baseUrl}/categories/${slug}/4k/newest`;
   }
-
-  if (pathMappings[genre]) {
-    return this.baseUrl + pathMappings[genre];
-  }
-
-  // ✅ Trending
-  if (!mode) {
-    return `${this.baseUrl}/categories/${slug}`;
-  }
-
-  // ✅ Best
-  return `${this.baseUrl}/categories/${slug}/${mode}`;
-}
 
   handlePagination(url, { extra: { skip } }) {
-  const page = this.page(skip);
-  if (!page || page === '1') return url.replace(/\/1\/?$/, '/');
+    const page = this.page(skip);
+    let parsed;
 
-  const base = url.replace(/\/$/, '').replace(/\/\d+$/, '');
-  return `${base}/${page}/`;
-}
+    try {
+      parsed = new URL(url);
+    } catch {
+      return url;
+    }
+
+    // xHamster's FPS-filtered feed uses /4k/{page}?fps=60 (no
+    // trailing slash and no /newest segment on paginated pages).
+    const is60FpsFeed =
+      parsed.searchParams.get('fps') === '60' &&
+      /^\/4k(?:\/newest|\/\d+)?\/?$/.test(parsed.pathname);
+
+    if (is60FpsFeed) {
+      parsed.pathname = !page || page === '1'
+        ? '/4k/newest'
+        : `/4k/${page}`;
+      return parsed.href;
+    }
+
+    if (!page || page === '1') {
+      parsed.pathname = parsed.pathname.replace(/\/1\/?$/, '/');
+      return parsed.href;
+    }
+
+    const basePath = parsed.pathname
+      .replace(/\/$/, '')
+      .replace(/\/\d+$/, '');
+    parsed.pathname = basePath + '/' + page + '/';
+    return parsed.href;
+  }
 
 
   getCatalogMetas(html, seen = new Set()) {
@@ -293,15 +299,15 @@ async fetchHtml(url) {
 ) {
   if (!obj.pageURL.includes('/videos/')) return;
 
-  // 🚫 FILTER OUT VR
+  // Exclude VR-only listings from the standard catalog.
   const title = obj.title.toLowerCase();
 
-// 🚫 safer VR detection
+  // Check the title and site flag for VR markers.
 if (obj.isVR === true) return;
 if (/\bvr\b/.test(title)) return;
 if (title.includes('virtual reality')) return;
 
-  // 🚫 OPTIONAL: filter vertical / weird formats
+  // Exclude vertical videos from the standard catalog.
   if (obj.isVertical === true) return;
 
   videos.push(obj);
@@ -336,7 +342,7 @@ if (title.includes('virtual reality')) return;
           seen.add(v.pageURL);
         }
 
-        // ✅ STOP if JSON worked
+        // Prefer embedded JSON when it contains usable results.
         if (metadataList.length) return metadataList;
 
       } catch {
@@ -344,7 +350,7 @@ if (title.includes('virtual reality')) return;
 }
     }
 
-    // 🔻 FALLBACK (only if JSON failed)
+    // Fall back to HTML parsing when embedded JSON is unavailable.
     const $ = load(html);
 
     $('.thumb-list__item, .video-thumb').each((_, el) => {
@@ -374,10 +380,10 @@ const titleLower = titleRaw.toLowerCase();
 
 if (!titleRaw) return;
 
-// filter using lowercase
+// Check VR markers without changing the displayed title.
 if (/\bvr\b/.test(titleLower) || titleLower.includes('virtual reality')) return;
 
-// ✅ keep original title
+// Keep the original title for display.
 metadataList.push(
   new meta.MetaPreview(
     url,

@@ -34,10 +34,10 @@ const resolvePoster = (url) => {
 };
 
 /* =========================
-   🔥 XNXX THUMB HELPERS
+   THUMBNAIL HELPERS
 ========================= */
 
-// upgrades CDN quality (from header.static.js logic)
+// Map thumbnail paths to the larger preview variant.
 const upgradeThumbQuality = (url) => {
   if (!url) return url;
 
@@ -47,7 +47,7 @@ const upgradeThumbQuality = (url) => {
     .replace(/\/thumbs\//g, '/thumbs169ll/');
 };
 
-// resolves THUMBNUM like site JS does
+// Replace the thumbnail placeholder with a frame number.
 const resolveThumbNum = (url) => {
   if (!url) return url;
 
@@ -201,7 +201,7 @@ class XnxxProvider extends Provider {
       let id = new URL(href, this.baseUrl).href;
 
 
-// 🔥 CLEAN BAD URLS
+// Normalize the video URL before deduplication.
 id = id
   .split('?')[0]
   .replace(/\/THUMBNUM.*/, '')
@@ -215,13 +215,13 @@ const img = parent.find('img').first();
 
       let thumb =
   img.attr('data-src') ||
-  img.attr('data-lazy-src') ||   // 🔥 NEW
+  img.attr('data-lazy-src') ||
   img.attr('data-original') ||
   img.attr('data-preview') ||
   img.attr('data-thumb') ||
   img.attr('src');
 
-// ✅ srcset
+// Try the first srcset candidate when no direct thumbnail is available.
 if (!thumb) {
   const srcset = img.attr('data-srcset') || img.attr('srcset');
   if (srcset) {
@@ -229,33 +229,33 @@ if (!thumb) {
   }
 }
 
-// ✅ parent-level lazy attrs (VERY COMMON EDGE)
+// Check lazy-load attributes on the card container.
 if (!thumb) {
   thumb =
     parent.attr('data-src') ||
     parent.attr('data-lazy-src');
 }
 
-// ✅ style fallback
+// Use a background image when the card has no image source.
 if (!thumb) {
   const style = $(el).attr('style') || parent.attr('style');
   const match = style && style.match(/url\((.*?)\)/);
   if (match) thumb = match[1];
 }
 
-// ✅ brute fallback
+// Check the card HTML for a thumbnail URL.
 if (!thumb) {
   const htmlBlock = parent.html();
   const match = htmlBlock && htmlBlock.match(/https?:\/\/[^"]+_t\.jpg/);
   if (match) thumb = match[0];
 }
 
-// ❌ ignore placeholders
+// Ignore placeholder images.
 if (thumb && thumb.includes('lightbox-blank')) {
   thumb = null;
 }
 
-// ✅ normalize
+// Normalize the thumbnail URL.
 thumb = normalizeUrl(thumb);
 
 
@@ -267,15 +267,15 @@ if (thumb.includes('THUMBNUM') || /\.\d+\.jpg/.test(thumb)) {
 
 thumb = upgradeThumbQuality(thumb);
 
-// 🔥 final safety
+// Use the default poster when no thumbnail is available.
 thumb = thumb || DEFAULT_POSTER;
 
 
       const titleAnchor = parent.find('.thumb-under p > a').first();
 
 let titleRaw =
-  titleAnchor.text().trim() ||   // ✅ PRIMARY (real title)
-  titleAnchor.attr('title') ||   // fallback
+  titleAnchor.text().trim() ||   // Prefer the visible title.
+  titleAnchor.attr('title') ||   // Use the title attribute as a fallback.
   img.attr('alt') ||
   $(el).attr('title') ||
   'Video';
@@ -368,7 +368,7 @@ titleRaw = titleRaw.replace(/\s+/g, ' ').trim();
       description: '',
       background: null,
       poster: DEFAULT_POSTER,
-      posterShape: 'landscape', // 👈 ADD
+      posterShape: 'landscape',
       genres: []
     }
   ),
@@ -401,7 +401,7 @@ titleRaw = titleRaw.replace(/\s+/g, ' ').trim();
 let background =
   thumbMatch?.[1] ||
   ogImage ||
-  $('video').attr('poster') || // 🔥 NEW
+  $('video').attr('poster') ||
   DEFAULT_POSTER;
 
 background = resolvePoster(background);
@@ -421,7 +421,7 @@ background = resolvePoster(background);
     description,
     background,
     poster,
-    posterShape: 'landscape', // 👈 ADD
+    posterShape: 'landscape',
     genres
   }
 );

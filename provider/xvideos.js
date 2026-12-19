@@ -16,7 +16,7 @@ const cleanTitle = (title = '') =>
 const normalizeUrl = (url) => {
   if (!url || typeof url !== 'string') return undefined;
 
-  if (!url.includes('xvideos-cdn.com')) return url; // ✅ ADD THIS
+  if (!url.includes('xvideos-cdn.com')) return url;
 
 if (url.includes('thumb-cdn77')) return url;
 
@@ -201,9 +201,9 @@ if (!thumb) {
     }
   }
 
-  // fallback: try to guess from known range (1–30)
+  // Use a valid frame number when the page does not specify one.
   if (!resolved) {
-    // pick middle frame (best visual usually)
+    // Use a middle frame as the representative thumbnail.
     resolved = thumb.replace('THUMBNUM', '15');
   }
 
@@ -231,7 +231,7 @@ let titleRaw =
     cleanTitle(titleRaw),
     thumb,
     {
-      posterShape: 'landscape' // 👈 ADD
+      posterShape: 'landscape'
     }
   )
 );
@@ -311,7 +311,7 @@ if (isBroken) {
       description: '',
       background: null,
       poster: DEFAULT_POSTER,
-      posterShape: 'landscape', // 👈 ADD
+      posterShape: 'landscape',
       genres: []
     }
   ),
@@ -380,7 +380,7 @@ let background = resolvePoster(
     description,
     background,
     poster,
-    posterShape: 'landscape', // 👈 ADD
+    posterShape: 'landscape',
     genres
   }
 );
@@ -419,20 +419,20 @@ if (metaData === undefined) {
   let streamsResponse = await super.getStreams(metaData);
 
     /* =========================
-       🔥 FIX LOW QUALITY ISSUE
+       NORMALIZE AND ORDER STREAMS
     ========================= */
     if (streamsResponse?.streams?.length) {
 
   streamsResponse.streams = streamsResponse.streams.map(s => {
 
-    // ✅ SAFE RESOLUTION FALLBACK
+    // Use the declared resolution or a quality label from the URL.
     const match = s.url?.match(/(\d{3,4})p/);
 const resolution =
   s.resolution ||
   (match ? match[1] + 'p' : null) ||
   'unknown';
 
-    // ✅ SAFE URL BUILD (DO NOT BREAK PATH)
+    // Resolve relative source URLs against the video page.
     let finalUrl = s.url;
 
 if (!s.url.startsWith('http') && metaData.videoPageUrl) {
@@ -451,7 +451,7 @@ if (!s.url.startsWith('http') && metaData.videoPageUrl) {
     };
   });
 
-  // ✅ SORT PROPERLY
+  // Sort streams from highest to lowest declared resolution.
   streamsResponse.streams.sort((a, b) => {
     const getNum = (r) => parseInt(r) || 0;
     return getNum(b.quality) - getNum(a.quality);

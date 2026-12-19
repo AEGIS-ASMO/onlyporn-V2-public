@@ -482,7 +482,7 @@ if (!meta) {
   return { streams: [] };
 }
 
-// 🔥 USE CUSTOM STREAMS IF AVAILABLE
+// Use provider-specific streams when available.
 if (Array.isArray(meta.streams) && meta.streams.length) {
   const streams = meta.streams
     .map(stream => this.transformStream(id, stream))

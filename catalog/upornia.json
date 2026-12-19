@@ -1,0 +1,27 @@
+{
+  "type": "movie",
+  "name": "OnlyPorn: Upornia",
+  "id": "upornia",
+  "posterShape": "landscape",
+  "extra": [
+    { "name": "search" },
+    {
+      "name": "genre",
+      "options": [
+        "HD", "Big Tits", "Brunette", "MILF",
+        "Big Cock", "Blonde", "Big Ass", "Anal",
+        "Amateur", "Double Penetration", "Tattoo", "POV",
+        "Stockings", "Cumshot", "Interracial", "Lesbian"
+      ]
+    },
+    {
+      "name": "sort",
+      "options": [
+        "Newest", "Most Popular", "Top Rated",
+        "Most Commented", "Longest"
+      ]
+    },
+    { "name": "skip" }
+  ],
+  "extraSupported": ["search", "genre", "sort", "skip"]
+}

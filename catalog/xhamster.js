@@ -1,10 +1,3 @@
-const { toCatalog } = require('./utils');        
-const catalog = require('./xhamster.json');        
-const segments = [        
-  'Trending',        
-  'Best',        
-];        
-        
-const catalogs = segments.map(segment => toCatalog(segment, catalog));
+const catalog = require('./xhamster.json');
 
-module.exports = catalogs;
+module.exports = [catalog];
