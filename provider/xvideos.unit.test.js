@@ -94,7 +94,7 @@ test('XVideos expands HLS variants and orders streams by actual playlist resolut
 
   const result = await provider.processStreams({ id: PAGE_URL });
   assert.deepEqual(result.streams.map(stream => stream.height), [1080, 720]);
-  assert.deepEqual(result.streams.map(stream => stream.name), ['XVideos 1080p', 'XVideos 720p']);
+  assert.deepEqual(result.streams.map(stream => stream.name), ['XVIDEOS · HLS · 1080p', 'XVIDEOS · HLS · 720p']);
   assert.deepEqual(result.streams.map(stream => stream.url), [
     'https://cdn.example.com/xvideos/variant-1080/index.m3u8',
     'https://cdn.example.com/xvideos/variant-720/index.m3u8',
@@ -114,6 +114,71 @@ test('XVideos preserves direct MP4 fallback without inventing an unknown resolut
 
   assert.equal(result.streams.length, 1);
   assert.equal(result.streams[0].url, mp4Url);
-  assert.equal(result.streams[0].name, 'XVideos unknown');
-  assert.equal(result.streams[0].quality, 'unknown');
+  assert.equal(result.streams[0].name, 'XVIDEOS · MP4 · High');
+  assert.equal(result.streams[0].height, undefined);
+  assert.equal(result.streams[0].resolution, undefined);
+  assert.equal(result.streams[0].quality, undefined);
+});
+
+test('XVideos collects HLS, high and low player source alternatives', () => {
+  const testProvider = require('./xvideos')();
+  const pageUrl = 'https://www.xvideos.com/video-test';
+  const html = [
+    '<meta property="og:title" content="Sample XVideos video">',
+    'html5player.setVideoHLS("https://cdn.example.com/master.m3u8");',
+    'html5player.setVideoUrlHigh("https://cdn.example.com/video-1080p.mp4");',
+    'html5player.setVideoUrlLow("https://cdn.example.com/video-480p.mp4");',
+  ].join('');
+
+  const parsed = testProvider.parseVideoPage({ id: pageUrl, html });
+  assert.deepEqual(
+    parsed.videoSources.map(source => [source.format, source.height]),
+    [['hls', undefined], ['mp4', 1080], ['mp4', 480]]
+  );
+});
+
+test('XVideos returns HLS and MP4 alternatives in quality-first order', async () => {
+  const testProvider = require('./xvideos')();
+  const pageUrl = 'https://www.xvideos.com/video-test';
+  const html = [
+    '<meta property="og:title" content="Sample XVideos video">',
+    'html5player.setVideoHLS("https://cdn.example.com/master.m3u8");',
+    'html5player.setVideoUrlHigh("https://cdn.example.com/video-1080p.mp4");',
+    'html5player.setVideoUrlLow("https://cdn.example.com/video-480p.mp4");',
+  ].join('');
+
+  testProvider.fetchHtml = async () => html;
+  testProvider.getStreams = async ({ videoPageUrl }) => {
+    if (videoPageUrl.endsWith('.m3u8')) {
+      return { streams: [{ type: 'movie', url: 'https://cdn.example.com/hls-720.m3u8', name: '720p', height: 720 }] };
+    }
+    return { streams: [{ type: 'movie', url: videoPageUrl, name: 'MP4' }] };
+  };
+
+  const result = await testProvider.processStreams({ id: pageUrl });
+  assert.deepEqual(result.streams.map(stream => stream.height), [1080, 720, 480]);
+  assert.match(result.streams[0].name, /XVIDEOS.*MP4.*1080p/);
+  assert.match(result.streams[1].name, /XVIDEOS.*HLS.*720p/);
+});
+
+test('XVideos keeps MP4 alternatives when HLS playlist inspection fails', async () => {
+  const testProvider = require('./xvideos')();
+  const pageUrl = 'https://www.xvideos.com/video-test';
+  testProvider.fetchHtml = async () => [
+    '<meta property="og:title" content="Sample XVideos video">',
+    'html5player.setVideoHLS("https://cdn.example.com/master.m3u8");',
+    'html5player.setVideoUrlHigh("https://cdn.example.com/video-1080p.mp4");',
+    'html5player.setVideoUrlLow("https://cdn.example.com/video-480p.mp4");',
+  ].join('');
+  testProvider.getStreams = async ({ videoPageUrl }) => {
+    if (videoPageUrl.endsWith('.m3u8')) throw new Error('HLS playlist unavailable');
+    return { streams: [{ type: 'movie', url: videoPageUrl, name: 'MP4' }] };
+  };
+
+  const result = await testProvider.processStreams({ id: pageUrl });
+  assert.deepEqual(
+    result.streams.filter(stream => /MP4/.test(stream.name)).map(stream => stream.height),
+    [1080, 480]
+  );
+  assert.ok(result.streams.some(stream => /HLS/.test(stream.name)));
 });

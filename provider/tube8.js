@@ -343,40 +343,25 @@ class Tube8Provider extends Provider {
     }
 
     const skip = Math.max(0, Math.floor(Number(extra.skip) || 0));
-    const targetEnd = skip + this.limit;
-    const accumulated = [];
-    const seen = new Set();
+    const metas = await this.collectCatalogWindow({
+      skip,
+      pageSize: 100,
+      sourcePageSize: this.limit,
+      fromFirstPage: true,
+      fetchPage: async sourcePage => {
+        const pageUrl = new URL(baseUrl);
+        if (sourcePage > 1) {
+          pageUrl.searchParams.set('page', String(sourcePage));
+        }
 
-    for (
-      let sourcePage = 1;
-      accumulated.length < targetEnd && sourcePage <= 100;
-      sourcePage += 1
-    ) {
-      const pageUrl = new URL(baseUrl);
-      if (sourcePage > 1) pageUrl.searchParams.set('page', String(sourcePage));
-
-      const html = await this.fetchHtml(pageUrl.href);
-      if (!html) break;
-
-      const pageMetas = this.getCatalogMetas(html, pageUrl.href);
-      if (!pageMetas.length) break;
-
-      let added = 0;
-      for (const item of pageMetas) {
-        if (!item.id || seen.has(item.id)) continue;
-        seen.add(item.id);
-        accumulated.push(item);
-        added += 1;
-      }
-      if (added === 0) break;
-    }
-
-    const metas = accumulated.slice(skip, targetEnd);
+        const html = await this.fetchHtml(pageUrl.href);
+        return html ? this.getCatalogMetas(html, pageUrl.href) : [];
+      },
+    });
     logger.debug(
       {
         provider: this.getName(),
         skip,
-        sourceResults: accumulated.length,
         metasSize: metas.length,
       },
       'Tube8 catalog parsed'
@@ -393,7 +378,7 @@ class Tube8Provider extends Provider {
       .filter((definition) => (
         definition &&
         typeof definition === 'object' &&
-        ['hls', 'mp4'].includes(String(definition.format).toLowerCase()) &&
+        ['hls', 'dash', 'mp4', 'webm'].includes(String(definition.format).toLowerCase()) &&
         typeof definition.videoUrl === 'string' &&
         definition.videoUrl.trim()
       ));
@@ -447,17 +432,13 @@ class Tube8Provider extends Provider {
 
         if (!isTube8CdnHost(parsed.hostname)) continue;
 
-        if (
-          format === 'hls' &&
-          !/\.m3u8$/i.test(parsed.pathname)
-        ) {
-          continue;
-        }
-
-        if (
-          format === 'mp4' &&
-          !/\.mp4$/i.test(parsed.pathname)
-        ) {
+        const extensionByFormat = {
+          hls: /\.m3u8$/i,
+          dash: /\.mpd$/i,
+          mp4: /\.mp4$/i,
+          webm: /\.webm$/i,
+        };
+        if (!extensionByFormat[format] || !extensionByFormat[format].test(parsed.pathname)) {
           continue;
         }
 
@@ -466,7 +447,8 @@ class Tube8Provider extends Provider {
 
         results.push({
           url: parsed.href,
-          height: parseQuality(item.quality),
+          height: parseQuality(item.quality ?? item.resolution ?? item.height),
+          bandwidth: Number(item.bandwidth) > 0 ? Number(item.bandwidth) : null,
         });
       } catch {
         // Ignore malformed or unsupported source URLs.
@@ -532,7 +514,9 @@ class Tube8Provider extends Provider {
     );
 
     const hlsVariants = this.parseApiVariants(apiResults.hls, 'hls');
+    const dashVariants = this.parseApiVariants(apiResults.dash, 'dash');
     const mp4Variants = this.parseApiVariants(apiResults.mp4, 'mp4');
+    const webmVariants = this.parseApiVariants(apiResults.webm, 'webm');
 
     const streamGroups = await Promise.all(
       hlsVariants.map(async (source) => {
@@ -568,6 +552,17 @@ class Tube8Provider extends Provider {
             }];
           }
         } else if (!playlist) {
+          variants = [{
+            type: Provider.TYPE,
+            url: source.url,
+            name: 'HLS',
+            behaviorHints: { notWebReady: true },
+          }];
+        }
+
+        // Preserve the original HLS source when the playlist request returns
+        // a non-playlist body, such as a transient CDN error page.
+        if (!variants.length) {
           variants = [{
             type: Provider.TYPE,
             url: source.url,
@@ -628,6 +623,25 @@ class Tube8Provider extends Provider {
       }
     }
 
+    for (const [format, variants] of [
+      ['dash', dashVariants],
+      ['webm', webmVariants],
+    ]) {
+      for (const source of variants) {
+        const height = source.height || null;
+        const suffix = height ? ` · ${height}p` : '';
+        const stream = this.transformStream(normalizedId, {
+          type: Provider.TYPE,
+          url: source.url,
+          name: `Tube8 · ${format.toUpperCase()}${suffix}`,
+          ...(height ? { height, resolution: `${height}p` } : {}),
+          behaviorHints: streamBehaviorHints,
+        });
+
+        if (stream) collected.push({ stream, format });
+      }
+    }
+
     const seen = new Set();
     const unique = collected.filter(({ stream }) => {
       if (!stream.url || seen.has(stream.url)) return false;
@@ -642,7 +656,7 @@ class Tube8Provider extends Provider {
 
       if (heightDifference) return heightDifference;
 
-      const formatRank = { hls: 0, mp4: 1 };
+      const formatRank = { hls: 0, dash: 1, mp4: 2, webm: 3 };
       return formatRank[a.format] - formatRank[b.format];
     });
 
@@ -650,7 +664,9 @@ class Tube8Provider extends Provider {
       {
         id: normalizedId,
         hlsVariants: hlsVariants.length,
+        dashVariants: dashVariants.length,
         mp4Variants: mp4Variants.length,
+        webmVariants: webmVariants.length,
         playableStreams: unique.length,
       },
       'Tube8 streams extracted'

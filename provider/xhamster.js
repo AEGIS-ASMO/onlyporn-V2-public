@@ -3,6 +3,7 @@ const logger = require('../logger');
 const { meta } = require('../model');
 const Provider = require('./provider');
 const { BoundedCache } = require('../utils/cache');
+const { orderStreams } = require('../utils/stream-order');
 
 
 const META_TTL = 1000 * 60 * 10;
@@ -25,9 +26,30 @@ const inFlight = new Map();
 
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
+function getShortRetryAfterMs(error) {
+  const headers = error?.response?.headers;
+  const header = typeof headers?.get === 'function'
+    ? headers.get('retry-after')
+    : (headers?.['retry-after'] ?? headers?.['Retry-After']);
+
+  if (header == null) return null;
+
+  const value = String(Array.isArray(header) ? header[0] : header).trim();
+  if (!value) return null;
+
+  const seconds = Number(value);
+  const delayMs = Number.isFinite(seconds)
+    ? seconds * 1000
+    : Date.parse(value) - Date.now();
+
+  return Number.isFinite(delayMs) && delayMs > 0 && delayMs <= 5000
+    ? delayMs
+    : null;
+}
+
 function isRetryableError(error) {
   const status = error?.response?.status;
-  if ([408, 425, 429, 500, 502, 503, 504, 520, 522, 523, 524].includes(status)) return true;
+  if ([408, 425, 500, 502, 503, 504, 520, 522, 523, 524].includes(status)) return true;
   return !error?.response && ['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'ECONNABORTED', 'ERR_NETWORK'].includes(error?.code);
 }
 
@@ -111,6 +133,8 @@ async fetchHtml(url) {
     const deadline = Date.now() + 25000;
     const maxAttempts = 2;
 
+    let rateLimited = false;
+
     for (const candidate of [...new Set(candidates)]) {
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
         const remaining = deadline - Date.now();
@@ -143,6 +167,24 @@ async fetchHtml(url) {
             status: error.response?.status,
             code: error.code,
           }, 'XHamster request attempt failed');
+
+          if (error.response?.status === 429) {
+            const retryAfterMs = getShortRetryAfterMs(error);
+
+            // A 429 must not trigger alternate-host probing. Retry the same
+            // host at most once, and only when the server permits a short wait.
+            if (
+              retryAfterMs == null ||
+              attempt === maxAttempts - 1 ||
+              retryAfterMs > deadline - Date.now()
+            ) {
+              rateLimited = true;
+              break;
+            }
+
+            await delay(retryAfterMs);
+            continue;
+          }
 
           if (
             !isRetryableError(error) ||
@@ -181,7 +223,7 @@ async fetchHtml(url) {
         }
       }
 
-      if (Date.now() >= deadline) break;
+      if (rateLimited || Date.now() >= deadline) break;
     }
 
     logger.warn({
@@ -280,15 +322,24 @@ async fetchHtml(url) {
         const json = JSON.parse(match[1]);
         const videos = [];
         const visited = new WeakSet();
+        const candidateLimit = this.limit * 2;
+        let reachedCandidateLimit = false;
 
         const extract = (obj, depth = 0) => {
-          if (!obj || typeof obj !== 'object') return;
-          if (depth > 6) return;
+          if (
+            reachedCandidateLimit ||
+            !obj ||
+            typeof obj !== 'object' ||
+            depth > 6
+          ) return;
           if (visited.has(obj)) return;
           visited.add(obj);
 
           if (Array.isArray(obj)) {
-            for (const i of obj) extract(i, depth + 1);
+            for (const item of obj) {
+              if (reachedCandidateLimit) break;
+              extract(item, depth + 1);
+            }
             return;
           }
 
@@ -311,10 +362,16 @@ if (title.includes('virtual reality')) return;
   if (obj.isVertical === true) return;
 
   videos.push(obj);
-            if (videos.length >= this.limit * 2) return;
+            if (videos.length >= candidateLimit) {
+              reachedCandidateLimit = true;
+              return;
+            }
           }
 
-          for (const k in obj) extract(obj[k], depth + 1);
+          for (const key of Object.keys(obj)) {
+            if (reachedCandidateLimit) break;
+            extract(obj[key], depth + 1);
+          }
         };
 
         extract(json);
@@ -354,6 +411,8 @@ if (title.includes('virtual reality')) return;
     const $ = load(html);
 
     $('.thumb-list__item, .video-thumb').each((_, el) => {
+      if (metadataList.length >= this.limit * 2) return false;
+
       const $a = $(el).find('a').first();
 
       let url = $a.attr('href');
@@ -426,41 +485,258 @@ async getMetadata(args) {
 }
 
 
-  parseVideoPage({ id, html }) {
+  parsePlayerPayload(html) {
+    const source = String(html || '');
     const match =
-      html.match(/window\.initials\s*=\s*(\{.*?\});/) ||
-      html.match(/window\.initials\s*=\s*JSON\.parse\("(.+?)"\)/);
+      source.match(/window\.initials\s*=\s*(\{.*?\});/) ||
+      source.match(/window\.initials\s*=\s*JSON\.parse\("(.+?)"\)/);
 
-    if (!match) return {};
+    if (!match) return null;
 
-    let json;
     try {
-      if (match[1].startsWith('{')) {
-        json = JSON.parse(match[1]);
-      } else {
-        const decoded = match[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\');
-        json = JSON.parse(decoded);
-      }
+      if (match[1].startsWith('{')) return JSON.parse(match[1]);
+
+      const decoded = match[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+      return JSON.parse(decoded);
     } catch {
-      return {};
+      return null;
     }
+  }
+
+  extractMediaSources(json) {
+    const playerSources = json?.xplayerSettings?.sources;
+    const videoModelSources = json?.videoModel?.sources;
+    const hasPlayerSources =
+      playerSources && typeof playerSources === 'object';
+    const hasVideoModelSources =
+      videoModelSources && typeof videoModelSources === 'object';
+
+    if (!hasPlayerSources && !hasVideoModelSources) return [];
+
+    const sources = [];
+    const seen = new Set();
+    const supportedGroups = ['hls', 'dash', 'mp4', 'webm'];
+    const qualityPattern = /\b(4320|2160|1440|1080|960|720|576|540|480|360|240|144)p?\b/i;
+    const codecPattern = /\b(h264|h265|hevc|av1|vp9)\b/i;
+
+    const addSource = (rawUrl, formatHint, value, path, strictFormat) => {
+      if (typeof rawUrl !== 'string' || !rawUrl.trim()) return;
+
+      try {
+        const url = new URL(rawUrl, this.baseUrl);
+        if (
+          !['http:', 'https:'].includes(url.protocol) ||
+          url.username ||
+          url.password
+        ) return;
+
+        const pathname = url.pathname.toLowerCase();
+        const extensionFormat =
+          pathname.endsWith('.m3u8') ? 'hls' :
+          pathname.endsWith('.mpd') ? 'dash' :
+          pathname.endsWith('.mp4') || pathname.endsWith('.m4v') ? 'mp4' :
+          pathname.endsWith('.webm') ? 'webm' :
+          null;
+
+        // Player settings have explicit format groups, so require their URLs
+        // to match the advertised extension. videoModel.sources contains
+        // plain URLs grouped by format/quality and is classified by extension.
+        const format = extensionFormat || (
+          !strictFormat && supportedGroups.includes(formatHint)
+            ? formatHint
+            : null
+        );
+
+        if (!format || (strictFormat && format !== formatHint)) return;
+        if (seen.has(url.href)) return;
+
+        const metadata = value && typeof value === 'object' ? value : {};
+        const searchText = [
+          metadata.height,
+          metadata.quality,
+          metadata.resolution,
+          metadata.label,
+          ...path,
+          pathname,
+        ].filter(item => item != null).join(' ');
+        const qualityMatch = searchText.match(qualityPattern);
+        const height = Number(metadata.height) ||
+          (qualityMatch ? Number(qualityMatch[1]) : null);
+        const codecMatch = String(
+          metadata.codec || metadata.codecs || path.join(' ')
+        ).match(codecPattern);
+
+        sources.push({
+          url: url.href,
+          format,
+          ...(height ? { height, resolution: height + 'p' } : {}),
+          ...(codecMatch ? { codec: codecMatch[1].toUpperCase() } : {}),
+          label: String(metadata.label || path.join(' ')).trim(),
+        });
+        seen.add(url.href);
+      } catch {
+        // Ignore malformed URLs and URLs with unsafe protocols or credentials.
+      }
+    };
+
+    const visitPlayerSources = (value, format, path = []) => {
+      if (!value || typeof value !== 'object') return;
+
+      if (Array.isArray(value)) {
+        value.forEach((item, index) =>
+          visitPlayerSources(item, format, [...path, String(index)])
+        );
+        return;
+      }
+
+      if (typeof value.url === 'string') {
+        addSource(value.url, format, value, path, true);
+        return;
+      }
+
+      for (const [key, child] of Object.entries(value)) {
+        visitPlayerSources(child, format, [...path, key]);
+      }
+    };
+
+    const visitVideoModelSources = (value, path = []) => {
+      if (typeof value === 'string') {
+        if (path.some(part => String(part).toLowerCase() === 'download')) return;
+
+        const formatHint = path.find(part =>
+          supportedGroups.includes(String(part).toLowerCase())
+        );
+        addSource(value, formatHint, null, path, false);
+        return;
+      }
+
+      if (!value || typeof value !== 'object') return;
+
+      if (Array.isArray(value)) {
+        value.forEach((item, index) =>
+          visitVideoModelSources(item, [...path, String(index)])
+        );
+        return;
+      }
+
+      if (typeof value.url === 'string') {
+        if (path.some(part => String(part).toLowerCase() === 'download')) return;
+
+        const formatHint = path.find(part =>
+          supportedGroups.includes(String(part).toLowerCase())
+        );
+        addSource(value.url, formatHint, value, path, false);
+        return;
+      }
+
+      for (const [key, child] of Object.entries(value)) {
+        visitVideoModelSources(child, [...path, key]);
+      }
+    };
+
+    if (hasPlayerSources) {
+      for (const format of supportedGroups) {
+        visitPlayerSources(playerSources[format], format);
+      }
+    }
+
+    // XHamster also exposes direct, already-resolved rendition URLs under
+    // videoModel.sources. These can be extracted without decoding player tokens.
+    if (hasVideoModelSources) {
+      visitVideoModelSources(videoModelSources);
+    }
+
+    return sources;
+  }
+
+
+  extractPageMediaSources(html) {
+    if (typeof html !== 'string' || !html) return [];
+
+    // Older XHamster pages expose signed, direct media URLs elsewhere in the
+    // page HTML, independently of xplayerSettings.sources.
+    const normalized = html
+      .replace(/\\\//g, '/')
+      .replace(/\\u0026/gi, '&')
+      .replace(/&amp;/gi, '&');
+    const candidates = normalized.match(/https?:\/\/[^\s"'<>\\]+/gi) || [];
+    const sources = [];
+    const seen = new Set();
+    const qualityPattern = /\b(4320|2160|1440|1080|960|720|576|540|480|360|240|144)p?\b/i;
+    const codecPattern = /\b(h264|h265|hevc|av1|vp9)\b/i;
+
+    for (const rawUrl of candidates) {
+      let url;
+
+      try {
+        url = new URL(rawUrl);
+      } catch {
+        continue;
+      }
+
+      if (
+        !['http:', 'https:'].includes(url.protocol) ||
+        url.username ||
+        url.password
+      ) continue;
+
+      const pathname = url.pathname.toLowerCase();
+      const extension = pathname.match(/\.(m3u8|mpd|mp4|m4v|webm)$/i)?.[1]?.toLowerCase();
+      if (!extension) continue;
+
+      const format =
+        extension === 'm3u8' ? 'hls' :
+        extension === 'mpd' ? 'dash' :
+        extension === 'webm' ? 'webm' :
+        'mp4';
+
+      const hostname = url.hostname.toLowerCase();
+      const isThumbnailHost = /^(?:thumb|thumbnail)(?:-v\d+)?\./i.test(hostname);
+      const isThumbnailPath =
+        /(?:^|[/.])t(?:\.av1)?\.mp4$/i.test(pathname) ||
+        /(?:^|\/)(?:thumb|thumbnail|preview|trailer)(?:[-_/]|$)/i.test(pathname);
+
+      // XHamster embeds short thumbnail/preview clips alongside actual
+      // renditions. Do not expose those as playable movie streams.
+      if (format === 'mp4' && (isThumbnailHost || isThumbnailPath)) continue;
+
+      if (seen.has(url.href)) continue;
+      seen.add(url.href);
+
+      const qualityMatch = pathname.match(qualityPattern);
+      const height = format === 'hls' || format === 'dash'
+        ? null
+        : (qualityMatch ? Number(qualityMatch[1]) : null);
+      const codecMatch = pathname.match(codecPattern);
+      const label = pathname.split('/').pop() || format.toUpperCase();
+
+      sources.push({
+        url: url.href,
+        format,
+        ...(height ? { height, resolution: height + 'p' } : {}),
+        ...(codecMatch ? { codec: codecMatch[1].toUpperCase() } : {}),
+        label,
+      });
+    }
+
+    return sources;
+  }
+
+  parseVideoPage({ id, html }) {
+    const json = this.parsePlayerPayload(html);
+    if (!json) return {};
 
     const title = json?.videoEntity?.title || json?.videoModel?.title;
     const description = json?.videoModel?.description || title;
     const poster = json?.videoModel?.thumbURL;
-
-    let streamUrl =
-      json?.xplayerSettings?.sources?.hls?.h264?.url ||
-      json?.xplayerSettings?.sources?.mp4?.high?.url;
-
-    if (streamUrl && !streamUrl.startsWith('http')) streamUrl = null;
+    const sources = this.extractMediaSources(json);
 
     return new meta.MetaResponse(
       id,
       Provider.TYPE,
       title,
       {
-        videoPageUrl: streamUrl,
+        videoPageUrl: sources[0]?.url || null,
         description,
         poster,
         background: poster,
@@ -468,6 +744,96 @@ async getMetadata(args) {
         genres: []
       }
     );
+  }
+
+  async processStreams({ id }) {
+    const pageUrl = String(id || '').startsWith('http')
+      ? id
+      : new URL(id, this.baseUrl).href;
+    const html = await this.fetchHtml(pageUrl);
+    if (!html) return { streams: [] };
+
+    const payload = this.parsePlayerPayload(html);
+    const discoveredSources = [
+      ...this.extractMediaSources(payload),
+      ...this.extractPageMediaSources(html),
+    ];
+    // Prefer embedded player metadata when the same URL is also found in
+    // the page HTML. The page-level copy may not include its quality label.
+    const sourcesByUrl = new Map();
+    for (const source of discoveredSources) {
+      if (!sourcesByUrl.has(source.url)) {
+        sourcesByUrl.set(source.url, source);
+      }
+    }
+    const sources = [...sourcesByUrl.values()];
+    if (!sources.length) return { streams: [] };
+
+    const groups = await Promise.all(sources.map(async source => {
+      if (source.format === 'hls') {
+        let variants = [];
+
+        try {
+          const result = await this.getStreams({ videoPageUrl: source.url });
+          variants = result?.streams || [];
+        } catch (error) {
+          logger.debug(
+            { host: (() => { try { return new URL(source.url).hostname; } catch { return ''; } })(), error: error.message },
+            'XHamster HLS extraction failed'
+          );
+        }
+
+        // Retain the original declared master if the addon cannot expand it.
+        if (!variants.length) {
+          variants = [{
+            type: Provider.TYPE,
+            url: source.url,
+            name: source.label || 'HLS',
+            ...(source.height ? { height: source.height, resolution: source.height + 'p' } : {}),
+            behaviorHints: { notWebReady: true },
+          }];
+        }
+
+        return variants.map(variant => {
+          const height = Number(variant.height) || source.height || null;
+          const codec = source.codec ? ' · ' + source.codec : '';
+          const label = height ? height + 'p' : (source.label || variant.name || 'HLS');
+          return this.transformStream(source.url, {
+            ...variant,
+            type: Provider.TYPE,
+            name: 'XHamster · HLS · ' + label + codec,
+            ...(height ? { height, resolution: height + 'p' } : {}),
+            behaviorHints: {
+              ...(variant.behaviorHints || {}),
+              notWebReady: true,
+            },
+          });
+        }).filter(Boolean);
+      }
+
+      const label = source.height
+        ? source.height + 'p'
+        : (source.label || source.format.toUpperCase());
+      const codec = source.codec ? ' · ' + source.codec : '';
+      const stream = this.transformStream(pageUrl, {
+        type: Provider.TYPE,
+        url: source.url,
+        name: 'XHamster · ' + source.format.toUpperCase() + ' · ' + label + codec,
+        ...(source.height ? { height: source.height, resolution: source.height + 'p' } : {}),
+        behaviorHints: { notWebReady: true },
+      });
+
+      return stream ? [stream] : [];
+    }));
+
+    const seen = new Set();
+    const streams = groups.flat().filter(stream => {
+      if (!stream?.url || seen.has(stream.url)) return false;
+      seen.add(stream.url);
+      return true;
+    });
+
+    return { streams: orderStreams(streams) };
   }
 
 

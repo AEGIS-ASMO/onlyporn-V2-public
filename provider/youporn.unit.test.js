@@ -263,11 +263,11 @@ test('YouPorn category pagination combines source pages and removes overlaps', a
     },
   });
 
-  assert.equal(result.metas.length, 28);
+  assert.equal(result.metas.length, 32);
 
   assert.equal(
     new Set(result.metas.map(item => item.id)).size,
-    28
+    32
   );
 
   assert.equal(
@@ -283,6 +283,7 @@ test('YouPorn category pagination combines source pages and removes overlaps', a
   assert.deepEqual(requestedUrls, [
     'https://www.you-porn.com/category/bigdick/',
     'https://www.you-porn.com/category/bigdick/?page=2',
+    'https://www.you-porn.com/category/bigdick/?page=3',
   ]);
 });
 
@@ -521,4 +522,18 @@ test('YouPorn preserves HLS and MP4 alternatives in descending quality order wit
   assert.ok(requestedUrls.includes(
     'https://www.you-porn.com/media/mp4/?s=test-mp4'
   ));
+});
+
+test('YouPorn accepts explicitly declared DASH and WebM alternatives from its CDN', () => {
+  const dash = provider.parseApiVariants([
+    { quality: '1080', videoUrl: 'https://ev-ph.ypncdn.com/manifest-1080p.mpd' },
+    { quality: '720', videoUrl: 'https://outside.example/manifest-720p.mpd' },
+  ], 'dash');
+  const webm = provider.parseApiVariants([
+    { quality: '720', videoUrl: 'https://ev-ph.ypncdn.com/video-720p.webm' },
+    { quality: '480', videoUrl: 'https://ev-ph.ypncdn.com/video-480p.mp4' },
+  ], 'webm');
+
+  assert.deepEqual(dash.map(item => item.height), [1080]);
+  assert.deepEqual(webm.map(item => item.height), [720]);
 });

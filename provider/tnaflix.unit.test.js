@@ -146,7 +146,7 @@ test('TNAFlix catalog handler combines category selection and page offset', asyn
     extra: { genre: 'MILF', skip: 48 },
   });
 
-  assert.equal(requestedUrl, 'https://www.tnaflix.com/milf-porn/2');
+  assert.equal(requestedUrl, 'https://www.tnaflix.com/milf-porn/3');
   assert.equal(result.metas.length, 1);
   assert.equal(result.metas[0].id, 'https://www.tnaflix.com/milf-porn/sample-video/video24680');
 });
@@ -166,6 +166,7 @@ test('TNAFlix metadata parser reads Open Graph, tags and exposed sources', () =>
           <source src="https://cdn.example.com/sample-1080p.mp4" type="video/mp4" data-quality="1080p">
           <source src="https://cdn.example.com/master.m3u8" type="application/vnd.apple.mpegurl">
           <source src="https://cdn.example.com/manifest.mpd" type="application/dash+xml">
+          <source src="https://cdn.example.com/alternate-720p.webm" type="video/webm" label="720p">
         </video>
         <div class="video-tags"><a href="/homemade-porn">Homemade Porn</a></div>
       </body>
@@ -183,8 +184,8 @@ test('TNAFlix metadata parser reads Open Graph, tags and exposed sources', () =>
   assert.match(result.description, /sample public video description/);
   assert.ok(result.genres.includes('amateur'));
   assert.equal(result.extra.videoId, '12345');
-  assert.equal(result.extra.sourceCount, 3);
-  assert.deepEqual(result.extra.sourceFormats.sort(), ['dash', 'hls', 'mp4']);
+  assert.equal(result.extra.sourceCount, 4);
+  assert.deepEqual(result.extra.sourceFormats.sort(), ['dash', 'hls', 'mp4', 'webm']);
 });
 
 
@@ -390,4 +391,58 @@ test('TNAFlix does not infer resolution from incidental URL hash digits', () => 
 
   assert.equal(sources.length, 1);
   assert.equal(sources[0].height, undefined);
+});
+test('TNAFlix recognizes and returns explicitly declared WebM source alternatives', async () => {
+  const testProvider = createTnaflix();
+  const pageUrl = 'https://www.tnaflix.com/amateur-porn/test/video123';
+  const html = `
+    <video>
+      <source src="https://cdn.example.com/clip-720p.webm" type="video/webm" label="720p">
+      <source src="https://cdn.example.com/clip-1080p.mp4" type="video/mp4" label="1080p">
+    </video>
+  `;
+
+  testProvider.fetchHtml = async () => html;
+  const sources = testProvider.collectMediaSources(html, pageUrl);
+  assert.deepEqual(sources.map(source => source.format), ['mp4', 'webm']);
+
+  const result = await testProvider.processStreams({ id: pageUrl });
+  assert.equal(result.streams.length, 2);
+  assert.ok(result.streams.some(stream => stream.name.includes('WEBM')));
+  assert.ok(result.streams.some(stream => stream.name.includes('MP4')));
+});
+
+test('TNAFlix retains the declared HLS source when playlist inspection returns no variants', async () => {
+  const testProvider = createTnaflix();
+  const pageUrl = 'https://www.tnaflix.com/amateur-porn/test/video123';
+  const sourceUrl = 'https://cdn.example.com/master.m3u8';
+  testProvider.fetchHtml = async () => `
+    <video><source src="${sourceUrl}" type="application/vnd.apple.mpegurl" label="1080p"></video>
+  `;
+  testProvider.getStreams = async () => ({ streams: [] });
+
+  const result = await testProvider.processStreams({ id: pageUrl });
+  assert.equal(result.streams.length, 1);
+  assert.equal(result.streams[0].url, sourceUrl);
+  assert.equal(result.streams[0].height, 1080);
+});
+
+test('TNAFlix reuses the discovered search-form descriptor for consecutive searches', async () => {
+  const testProvider = createTnaflix();
+  let homepageRequests = 0;
+  testProvider.fetchHtml = async () => {
+    homepageRequests += 1;
+    return `
+      <form action="/find" method="get">
+        <input type="search" name="q" placeholder="Search videos">
+      </form>
+    `;
+  };
+
+  const first = await testProvider.handleSearch('first query');
+  const second = await testProvider.handleSearch('second query');
+
+  assert.equal(new URL(first).searchParams.get('q'), 'first query');
+  assert.equal(new URL(second).searchParams.get('q'), 'second query');
+  assert.equal(homepageRequests, 1);
 });

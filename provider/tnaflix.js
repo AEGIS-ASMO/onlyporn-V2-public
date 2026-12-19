@@ -112,6 +112,10 @@ function inferFormat(url, mimeType = '') {
     return 'mp4';
   }
 
+  if (pathname.endsWith('.webm') || type.includes('video/webm')) {
+    return 'webm';
+  }
+
   return null;
 }
 
@@ -167,6 +171,9 @@ function readJsonLd($) {
 class TnaflixProvider extends Provider {
   constructor() {
     super('https://www.tnaflix.com', 'tnaflix', 48);
+    this.searchFormCache = null;
+    this.searchFormCacheExpiresAt = 0;
+    this.searchFormPending = null;
   }
 
   static create() {
@@ -193,13 +200,21 @@ class TnaflixProvider extends Provider {
     }
   }
 
-  async handleSearch(keyword) {
-    const query = cleanText(keyword);
-    if (!query) return this.getInitialUrl();
+  async discoverSearchForm() {
+    const now = Date.now();
 
-    // Prefer the current site's own GET search form when the homepage exposes it.
-    const homepage = await this.fetchHtml(this.getInitialUrl());
-    if (homepage) {
+    if (now < this.searchFormCacheExpiresAt) {
+      return this.searchFormCache;
+    }
+
+    if (this.searchFormPending) {
+      return this.searchFormPending;
+    }
+
+    const pending = (async () => {
+      const homepage = await this.fetchHtml(this.getInitialUrl());
+      if (!homepage) return null;
+
       const $ = load(homepage);
       const $input = $('input').filter((_, element) => {
         const $element = $(element);
@@ -215,26 +230,49 @@ class TnaflixProvider extends Provider {
 
       const $form = $input.closest('form');
       const method = ($form.attr('method') || 'get').toLowerCase();
+      const fieldName = $input.attr('name');
 
-      if ($input.length && $form.length && method === 'get') {
-        const action = $form.attr('action') || '/';
-        const fieldName = $input.attr('name');
+      if (!$input.length || !$form.length || method !== 'get' || !fieldName) {
+        return null;
+      }
 
-        if (fieldName) {
-          try {
-            const url = new URL(action, this.baseUrl);
-            if (this.normalizePageUrl(url.href)) {
-              url.searchParams.set(fieldName, query);
-              return url.href;
-            }
-          } catch {
-            // Fall through to the site's long-standing public search route.
-          }
-        }
+      const action = $form.attr('action') || '/';
+      try {
+        const url = new URL(action, this.baseUrl);
+        if (!this.normalizePageUrl(url.href)) return null;
+        return { action: url.href, fieldName };
+      } catch {
+        return null;
+      }
+    })();
+
+    this.searchFormPending = pending;
+
+    try {
+      const form = await pending;
+      this.searchFormCache = form;
+      this.searchFormCacheExpiresAt = Date.now() + (form ? 5 * 60 * 1000 : 30 * 1000);
+      return form;
+    } finally {
+      if (this.searchFormPending === pending) {
+        this.searchFormPending = null;
       }
     }
+  }
 
-    // Legacy public search route; all query values are encoded by URLSearchParams.
+  async handleSearch(keyword) {
+    const query = cleanText(keyword);
+    if (!query) return this.getInitialUrl();
+
+    // Discover the site's GET search form once, then reuse its descriptor.
+    const form = await this.discoverSearchForm();
+    if (form) {
+      const url = new URL(form.action, this.baseUrl);
+      url.searchParams.set(form.fieldName, query);
+      return url.href;
+    }
+
+    // Legacy public search route remains the fallback.
     const url = new URL('/search.php', this.baseUrl);
     url.searchParams.set('what', query);
     url.searchParams.set('category', '');
@@ -244,7 +282,6 @@ class TnaflixProvider extends Provider {
     url.searchParams.set('dir', 'desc');
     return url.href;
   }
-
   handleGenre({ extra = {} } = {}) {
     const raw = cleanText(extra.genre);
     if (!raw || raw.toLowerCase() === 'featured') return this.getInitialUrl();
@@ -301,15 +338,29 @@ class TnaflixProvider extends Provider {
       url = this.handleGenre({ ...args, extra });
     }
 
-    if (extra.skip != null && Number(extra.skip) > 0) {
-      url = this.handlePagination(url, { ...args, extra });
-    }
+    const skip = Math.max(0, Math.floor(Number(extra.skip) || 0));
+    const metas = await this.collectCatalogWindow({
+      skip,
+      pageSize: 100,
+      sourcePageSize: this.limit,
+      fetchPage: async sourcePage => {
+        const pageUrl = sourcePage > 1
+          ? this.handlePagination(url, {
+            ...args,
+            extra: {
+              ...extra,
+              skip: (sourcePage - 1) * this.limit,
+            },
+          })
+          : url;
 
-    const html = await this.fetchHtml(url);
-    const metas = this.getCatalogMetas(html, url);
+        const html = await this.fetchHtml(pageUrl);
+        return html ? this.getCatalogMetas(html, pageUrl) : [];
+      },
+    });
 
     logger.debug(
-      { provider: this.getName(), metasSize: metas.length },
+      { provider: this.getName(), metasSize: metas.length, skip },
       'catalog parsed'
     );
 
@@ -487,7 +538,7 @@ const pageVideoId = String(pageUrl)
 const decodedHtml = decodeEscapedUrl(html);
 
 const mediaUrlPattern =
-  /(?:https?:)?\/\/[^\s"'<>\\]+?\.(?:m3u8|mpd|mp4)(?:\?[^\s"'<>\\]*)?/gi;
+  /(?:https?:)?\/\/[^\s"'<>\\]+?\.(?:m3u8|mpd|mp4|webm)(?:\?[^\s"'<>\\]*)?/gi;
 
 for (const match of decodedHtml.matchAll(mediaUrlPattern)) {
   const candidateUrl = cleanMediaUrl(match[0], pageUrl);
@@ -687,25 +738,43 @@ const genres = [...genreMap.values()];
 
     const streamGroups = await Promise.all(sources.map(async (source) => {
       if (source.format === 'hls') {
+        let hlsStreams = [];
+
         try {
           const result = await this.getStreams({ videoPageUrl: source.url });
-          return (result?.streams || []).map((stream) => {
-            const height = stream.height || source.height;
-            const label = stream.height
-              ? stream.name
-              : (source.quality || (height ? `${height}p` : stream.name || 'HLS'));
-
-            return {
-              ...stream,
-              name: `TNAFlix · ${label}`,
-              ...(height ? { height, resolution: `${height}p` } : {}),
-              ...(source.codecs && !stream.codecs ? { codecs: source.codecs } : {}),
-            };
-          });
+          hlsStreams = result?.streams || [];
         } catch (error) {
-          logger.debug({ host: new URL(source.url).hostname, error: error.message }, 'TNAFlix HLS extraction failed');
-          return [];
+          logger.debug(
+            { host: new URL(source.url).hostname, error: error.message },
+            'TNAFlix HLS extraction failed'
+          );
         }
+
+        if (!hlsStreams.length) {
+          const fallback = this.transformStream(normalizedId, {
+            type: Provider.TYPE,
+            url: source.url,
+            name: source.quality || (source.height ? source.height + 'p' : 'HLS'),
+            ...(source.height ? { height: source.height, resolution: source.height + 'p' } : {}),
+            ...(source.codecs ? { codecs: source.codecs } : {}),
+            behaviorHints: { notWebReady: true },
+          });
+          return fallback ? [fallback] : [];
+        }
+
+        return hlsStreams.map(stream => {
+          const height = stream.height || source.height;
+          const label = stream.height
+            ? stream.name
+            : (source.quality || (height ? height + 'p' : stream.name || 'HLS'));
+
+          return {
+            ...stream,
+            name: 'TNAFlix · ' + label,
+            ...(height ? { height, resolution: height + 'p' } : {}),
+            ...(source.codecs && !stream.codecs ? { codecs: source.codecs } : {}),
+          };
+        });
       }
 
       const quality = source.height ? `${source.height}p` : source.quality;
@@ -715,10 +784,12 @@ const genres = [...genreMap.values()];
         url: source.url,
         name: source.format === 'dash'
           ? `TNAFlix · DASH${suffix}`
-          : `TNAFlix · MP4${suffix}`,
+          : source.format === 'webm'
+            ? `TNAFlix · WEBM${suffix}`
+            : `TNAFlix · MP4${suffix}`,
         ...(source.height ? { height: source.height, resolution: `${source.height}p` } : {}),
         ...(source.codecs ? { codecs: source.codecs } : {}),
-        ...(source.format === 'dash'
+        ...(source.format === 'dash' || source.format === 'webm'
           ? { behaviorHints: { notWebReady: true } }
           : {}),
       });
@@ -739,10 +810,14 @@ const genres = [...genreMap.values()];
         (a.height || parseHeight(a.name) || 0);
       if (heightDifference) return heightDifference;
 
-      const formatRank = { hls: 0, mp4: 1, dash: 2 };
-      const aFormat = /DASH/i.test(a.name) ? 'dash' : (/MP4/i.test(a.name) ? 'mp4' : 'hls');
-      const bFormat = /DASH/i.test(b.name) ? 'dash' : (/MP4/i.test(b.name) ? 'mp4' : 'hls');
-      return (formatRank[aFormat] || 0) - (formatRank[bFormat] || 0);
+      const getFormat = stream => (
+        /DASH/i.test(stream.name) ? 'dash' :
+        /WEBM/i.test(stream.name) ? 'webm' :
+        /MP4/i.test(stream.name) ? 'mp4' :
+        'hls'
+      );
+      const formatRank = { hls: 0, dash: 1, mp4: 2, webm: 3 };
+      return formatRank[getFormat(a)] - formatRank[getFormat(b)];
     });
 
     return { streams };

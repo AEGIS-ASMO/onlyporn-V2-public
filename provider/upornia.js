@@ -264,30 +264,39 @@ class UporniaProvider extends Provider {
 
     const extra = args.extra || {};
     const skip = Math.max(0, Math.floor(Number(extra.skip) || 0));
-    const page = Math.floor(skip / this.limit) + 1;
-    const url = this.getCatalogApiUrl({
-      search: extra.search || '',
-      genre: extra.genre || '',
-      sort: extra.sort || 'Newest',
-      page,
+    let totalCount = 0;
+    let lastPage = 0;
+
+    const metas = await this.collectCatalogWindow({
+      skip,
+      pageSize: 100,
+      sourcePageSize: this.limit,
+      fetchPage: async page => {
+        lastPage = page;
+        const url = this.getCatalogApiUrl({
+          search: extra.search || '',
+          genre: extra.genre || '',
+          sort: extra.sort || 'Newest',
+          page,
+        });
+        if (!url) return [];
+
+        const payload = await this.fetchJson(url, {
+          headers: { Referer: this.baseUrl + '/' },
+        });
+        totalCount = Number(payload?.total_count) || totalCount;
+
+        const videos = Array.isArray(payload?.videos) ? payload.videos : [];
+        return videos.map(video => this.parseCatalogVideo(video)).filter(Boolean);
+      },
     });
-
-    if (!url) return { metas: [] };
-
-    const payload = await this.fetchJson(url, {
-      headers: { Referer: this.baseUrl + '/' },
-    });
-
-    const videos = Array.isArray(payload?.videos) ? payload.videos : [];
-    const metas = videos
-      .map(video => this.parseCatalogVideo(video))
-      .filter(Boolean);
 
     logger.debug({
       provider: this.getName(),
-      page,
-      totalCount: Number(payload?.total_count) || 0,
+      page: lastPage,
+      totalCount,
       metasSize: metas.length,
+      skip,
       search: Boolean(extra.search),
       genre: extra.genre || undefined,
     }, 'Upornia catalog parsed');

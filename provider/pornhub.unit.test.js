@@ -325,7 +325,7 @@ test('Pornhub combines source pages for skip pagination without duplicate recomm
     extra: { sort: 'Newest', skip: 28 },
   });
 
-  assert.equal(result.metas.length, 36);
+  assert.equal(result.metas.length, 42);
   assert.equal(
     result.metas[0].id,
     'https://www.pornhub.org/view_video.php?viewkey=first028'
@@ -334,9 +334,14 @@ test('Pornhub combines source pages for skip pagination without duplicate recomm
     result.metas[2].id,
     'https://www.pornhub.org/view_video.php?viewkey=second000'
   );
+  assert.equal(
+    result.metas[41].id,
+    'https://www.pornhub.org/view_video.php?viewkey=second039'
+  );
   assert.deepEqual(requested, [
     'https://www.pornhub.org/video?o=cm',
     'https://www.pornhub.org/video?o=cm&page=2',
+    'https://www.pornhub.org/video?o=cm&page=3',
   ]);
 });
 
@@ -505,4 +510,68 @@ test('Pornhub single-catalog manifest remains below the Stremio 8 KB limit', () 
     manifestSize < 8 * 1024,
     'Manifest is ' + manifestSize + ' bytes; Stremio SDK limit is 8192 bytes'
   );
+});
+
+test('Pornhub retains explicitly declared DASH and WebM source alternatives', () => {
+  const html = '<script>playerConfig = {"mediaDefinitions":[' +
+    '{"format":"dash","videoUrl":"https://ev.phncdn.com/video/manifest-1080p.mpd","remote":true},' +
+    '{"format":"webm","videoUrl":"https://ev.phncdn.com/video/video-720p.webm","remote":true},' +
+    '{"format":"webm","videoUrl":"https://outside.example/video-480p.webm","remote":true}' +
+    ']};</script>';
+
+  const sources = provider.extractMediaSources(
+    html,
+    'https://www.pornhub.org/view_video.php?viewkey=sample123'
+  );
+
+  assert.deepEqual(sources.dash.map(item => item.height), [1080]);
+  assert.deepEqual(sources.webm.map(item => item.height), [720]);
+});
+
+test('Pornhub includes direct DASH and WebM fallbacks when player definitions expose them', async () => {
+  const testProvider = createPornhub();
+  const pageUrl = 'https://www.pornhub.org/view_video.php?viewkey=sample123';
+  testProvider.fetchHtml = async url => {
+    assert.equal(url, pageUrl);
+    return '<script>playerConfig = {"mediaDefinitions":[' +
+      '{"format":"dash","videoUrl":"https://ev.phncdn.com/video/manifest-1080p.mpd","remote":true},' +
+      '{"format":"webm","videoUrl":"https://ev.phncdn.com/video/video-720p.webm","remote":true}' +
+      ']};</script>';
+  };
+
+  const result = await testProvider.processStreams({ id: pageUrl });
+  assert.equal(result.streams.length, 2);
+  assert.deepEqual(result.streams.map(stream => stream.height), [1080, 720]);
+  assert.match(result.streams[0].name, /DASH/);
+  assert.match(result.streams[1].name, /WEBM/);
+});
+
+test('Pornhub starts independent HLS playlist inspection before awaiting the MP4 API', async () => {
+  const testProvider = createPornhub();
+  const pageUrl = 'https://www.pornhub.org/view_video.php?viewkey=paralleltest';
+  let hlsInspectionStarted = false;
+
+  testProvider.fetchHtml = async url => {
+    if (url === pageUrl) {
+      return '<script>playerConfig = {"mediaDefinitions":[' +
+        '{"format":"hls","videoUrl":"https://ev-h.phncdn.com/hls/sample/master.m3u8","remote":true},' +
+        '{"format":"mp4","videoUrl":"https://www.pornhub.org/video/get_media?session=parallel","remote":true}' +
+        ']};</script>';
+    }
+
+    hlsInspectionStarted = true;
+    return '#EXTM3U\n#EXTINF:10,\nsegment.ts\n';
+  };
+
+  testProvider.fetchJson = async () => {
+    assert.equal(
+      hlsInspectionStarted,
+      true,
+      'HLS inspection should already be running while the independent API request starts'
+    );
+    return [];
+  };
+
+  const result = await testProvider.processStreams({ id: pageUrl });
+  assert.ok(result.streams.some(stream => stream.url.endsWith('/master.m3u8')));
 });

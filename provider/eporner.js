@@ -394,8 +394,18 @@ async processStreams({ id }) {
       const result = await this.getStreams({
         videoPageUrl: url,
       });
+      const streams = result?.streams || [];
 
-      return result?.streams || [];
+      if (streams.length) return streams;
+
+      // Keep the page's HLS URL available when playlist inspection returns
+      // an invalid body or no variants.
+      return [{
+        url,
+        type: Provider.TYPE,
+        name: 'HLS',
+        behaviorHints: { notWebReady: true },
+      }];
     } catch (error) {
       logger.warn(
         { id, error: error.message },
@@ -448,22 +458,18 @@ async processStreams({ id }) {
     `&embed=false` +
     `&supportedFormats=hls,dash,h265,vp9,av1,mp4`;
 
-  // Run the API request concurrently with page HLS extraction.
-  const [pageStreams, apiData] = await Promise.all([
-    pageHlsPromise,
-    this.fetchJson(xhrUrl, {
-  headers: {
-    Referer: id,
-  },
-}).catch(error => {
-  logger.warn(
-    { id, error: error.message },
-    'Eporner API request failed'
-  );
-
-  return null;
-}),
-  ]);
+  // Fetch the API data while the independent page-level HLS inspection runs.
+  const apiData = await this.fetchJson(xhrUrl, {
+    headers: {
+      Referer: id,
+    },
+  }).catch(error => {
+    logger.warn(
+      { id, error: error.message },
+      'Eporner API request failed'
+    );
+    return null;
+  });
 
   let data = apiData;
 
@@ -477,7 +483,7 @@ async processStreams({ id }) {
       );
 
       return {
-        streams: this.dedupeStreams(pageStreams),
+        streams: this.dedupeStreams(await pageHlsPromise),
       };
     }
   }
@@ -489,22 +495,24 @@ async processStreams({ id }) {
     );
 
     return {
-      streams: this.dedupeStreams(pageStreams),
+      streams: this.dedupeStreams(await pageHlsPromise),
     };
   }
 
-  // Extract API-provided HLS, DASH and MP4 alternatives.
+  // API-derived sources do not depend on the page-level HLS result.
   try {
-    const apiResult = await this.selectSources(data.sources);
+    const apiResultPromise = this.selectSources(data.sources);
+    const [pageStreams, apiResult] = await Promise.all([
+      pageHlsPromise,
+      apiResultPromise,
+    ]);
 
-const combinedStreams = this.dedupeStreams([
-  ...pageStreams,
-  ...(apiResult?.streams || []),
-]);
+    const combinedStreams = this.dedupeStreams([
+      ...pageStreams,
+      ...(apiResult?.streams || []),
+    ]);
 
-
-
-return { streams: combinedStreams };
+    return { streams: combinedStreams };
   } catch (error) {
     logger.warn(
       { id, error: error.message },
@@ -512,23 +520,100 @@ return { streams: combinedStreams };
     );
 
     return {
-      streams: this.dedupeStreams(pageStreams),
+      streams: this.dedupeStreams(await pageHlsPromise),
     };
   }
 }
 
 
 dedupeStreams(streams) {
-  const seen = new Set();
+  const byUrl = new Map();
+  const qualityFields = [
+    'height',
+    'resolution',
+    'bandwidth',
+    'averageBandwidth',
+    'codecs',
+    'frameRate',
+    'width',
+  ];
 
-  return streams.filter(stream => {
-    if (!stream?.url || seen.has(stream.url)) {
-      return false;
+  for (const stream of streams) {
+    if (!stream?.url) continue;
+
+    const existing = byUrl.get(stream.url);
+    if (!existing) {
+      byUrl.set(stream.url, { ...stream });
+      continue;
     }
 
-    seen.add(stream.url);
-    return true;
-  });
+    const merged = { ...existing };
+    for (const field of qualityFields) {
+      if (merged[field] == null && stream[field] != null) {
+        merged[field] = stream[field];
+      }
+    }
+
+    if (
+      stream.name &&
+      (!merged.name || stream.name.length > merged.name.length)
+    ) {
+      merged.name = stream.name;
+    }
+
+    if (stream.behaviorHints || existing.behaviorHints) {
+      const existingHeaders =
+        existing.behaviorHints?.proxyHeaders?.request || {};
+      const streamHeaders =
+        stream.behaviorHints?.proxyHeaders?.request || {};
+
+      merged.behaviorHints = {
+        ...(stream.behaviorHints || {}),
+        ...(existing.behaviorHints || {}),
+        ...(stream.behaviorHints?.proxyHeaders || existing.behaviorHints?.proxyHeaders
+          ? {
+            proxyHeaders: {
+              ...(stream.behaviorHints?.proxyHeaders || {}),
+              ...(existing.behaviorHints?.proxyHeaders || {}),
+              request: {
+                ...streamHeaders,
+                ...existingHeaders,
+              },
+            },
+          }
+          : {}),
+      };
+    }
+
+    byUrl.set(stream.url, merged);
+  }
+
+  return [...byUrl.values()];
+}
+
+collectSourceEntries(group) {
+  const entries = [];
+
+  const visit = (value, path = []) => {
+    if (!value || typeof value !== 'object') return;
+
+    if (Array.isArray(value)) {
+      value.forEach((item, index) => visit(item, [...path, String(index)]));
+      return;
+    }
+
+    if (typeof value.src === 'string' && value.src.trim()) {
+      entries.push({ source: value, path });
+      return;
+    }
+
+    for (const [key, child] of Object.entries(value)) {
+      visit(child, [...path, key]);
+    }
+  };
+
+  visit(group);
+  return entries;
 }
 
 
@@ -547,104 +632,176 @@ async selectSources(sources) {
 
   const streams = [];
 
-  // 1. HLS: extract all variants from the automatic-quality playlist.
-  if (sources.hls) {
-    const hls =
-      sources.hls.auto?.src ||
-      Object.values(sources.hls).find(
-        source =>
-          source?.src &&
-          /\.m3u8(?:[?#]|$)/i.test(source.src)
-      )?.src;
+  const getSourceInfo = (source, path = []) => {
+    const url = cleanUrl(source?.src, this.baseUrl);
+    if (!url) return null;
 
-    if (hls) {
-      const url = cleanUrl(hls, this.baseUrl);
+    try {
+      const parsed = new URL(url);
+      const resolution = getResolutionLabel(
+        source,
+        [path.join(' '), source.src].filter(Boolean).join(' ')
+      );
+      const height = Number(source?.height) ||
+        Number(resolution?.match(/\d{3,4}/)?.[0]) ||
+        null;
 
-      if (url) {
-        try {
-          const result = await this.getStreams({
-            videoPageUrl: url,
-          });
-
-          const hlsStreams = (result?.streams || []).map(stream => {
-            const resolution = getResolutionLabel(stream);
-            const codec = getCodecLabel(stream.codecs);
-
-            const details = [
-              resolution,
-              'HLS',
-              codec,
-            ].filter(Boolean);
-
-            return {
-              ...stream,
-              name: details.join(' · ') || 'HLS',
-            };
-          });
-
-          streams.push(...hlsStreams);
-        } catch (error) {
-          logger.warn(
-            { url, error: error.message },
-            'Eporner API HLS extraction failed'
-          );
-        }
-      }
+      return { url, parsed, resolution, height, path };
+    } catch {
+      return null;
     }
-  }
+  };
 
+  // Retain each separately declared HLS entry. Each master playlist may
+  // expand into multiple resolution/bandwidth candidates.
+  const hlsEntries = this.collectSourceEntries(sources.hls)
+    .map(({ source, path }) => getSourceInfo(source, path))
+    .filter(item => item && /\.m3u8$/i.test(item.parsed.pathname));
 
-  // 2. DASH: retain as an alternative.
-  if (sources.dash) {
-    const dash =
-      sources.dash.auto?.src ||
-      Object.values(sources.dash).find(
-        source =>
-          source?.src &&
-          /\.mpd(?:[?#]|$)/i.test(source.src)
-      )?.src;
+  const hlsGroups = await Promise.all(hlsEntries.map(async source => {
+    try {
+      const result = await this.getStreams({ videoPageUrl: source.url });
+      const variants = result?.streams || [];
 
-    if (dash) {
-      const url = cleanUrl(dash, this.baseUrl);
-
-      if (url) {
-        streams.push({
-          url,
-          type: Provider.TYPE,
-          name: 'DASH',
-          behaviorHints: {
-            notWebReady: true,
-          },
+      if (variants.length) {
+        return variants.map(stream => {
+          const height = Number(stream.height) || source.height || null;
+          const resolution = getResolutionLabel(stream) || source.resolution;
+          const codec = getCodecLabel(stream.codecs);
+          return {
+            ...stream,
+            name: [resolution, 'HLS', codec].filter(Boolean).join(' · ') || 'HLS',
+            ...(height ? { height, resolution: height + 'p' } : {}),
+          };
         });
       }
+    } catch (error) {
+      logger.warn(
+        { url: source.url, error: error.message },
+        'Eporner API HLS extraction failed'
+      );
     }
+
+    // Keep the original declared master as a candidate when inspection fails.
+    return [{
+      url: source.url,
+      type: Provider.TYPE,
+      name: [source.resolution, 'HLS'].filter(Boolean).join(' · ') || 'HLS',
+      ...(source.height ? { height: source.height, resolution: source.height + 'p' } : {}),
+      behaviorHints: { notWebReady: true },
+    }];
+  }));
+  streams.push(...hlsGroups.flat());
+
+  // DASH is retained as a manifest fallback; representations remain inside
+  // the manifest for the playback client to select adaptively.
+  for (const { source, path } of this.collectSourceEntries(sources.dash)) {
+    const item = getSourceInfo(source, path);
+    if (!item || !/\.mpd$/i.test(item.parsed.pathname)) continue;
+
+    streams.push({
+      url: item.url,
+      type: Provider.TYPE,
+      name: [item.resolution, 'DASH'].filter(Boolean).join(' · ') || 'DASH',
+      ...(item.height ? { height: item.height, resolution: item.height + 'p' } : {}),
+      behaviorHints: { notWebReady: true },
+    });
   }
 
+  // Keep every advertised direct MP4 quality, including nested API shapes.
+  for (const { source, path } of this.collectSourceEntries(sources.mp4)) {
+    const item = getSourceInfo(source, path);
+    if (!item || !/\.(?:mp4|m4v)$/i.test(item.parsed.pathname)) continue;
 
-  // 3. MP4: retain every available quality alternative.
-  if (sources.mp4) {
-    const mp4Streams = Object.entries(sources.mp4)
-      .filter(([, source]) => source?.src)
-      .map(([quality, source]) => {
-        const url = cleanUrl(source.src, this.baseUrl);
-
-        if (!url) return null;
-
-        const resolution = getResolutionLabel(source, quality);
-
-        return {
-          url,
-          name: resolution
-            ? `${resolution} · MP4`
-            : 'MP4',
-          type: Provider.TYPE,
-        };
-      })
-      .filter(Boolean);
-
-    streams.push(...mp4Streams);
+    streams.push({
+      url: item.url,
+      type: Provider.TYPE,
+      name: item.resolution ? item.resolution + ' · MP4' : 'MP4',
+      ...(item.height ? { height: item.height, resolution: item.height + 'p' } : {}),
+    });
   }
 
+  // These are codec-specific source groups returned by Eporner's API.
+  // Treat transport (HLS/DASH/MP4/WebM) independently from codec (H.265,
+  // VP9, AV1), and retain only explicitly declared, usable URLs.
+  const codecGroups = [
+    ['h265', 'H.265'],
+    ['vp9', 'VP9'],
+    ['av1', 'AV1'],
+  ];
+
+  const codecResults = await Promise.all(
+    codecGroups.map(async ([groupName, codecLabel]) => {
+      const entries = this.collectSourceEntries(sources[groupName]);
+
+      const entryResults = await Promise.all(entries.map(async ({ source, path }) => {
+        const item = getSourceInfo(source, path);
+        if (!item) return [];
+
+        const pathname = item.parsed.pathname.toLowerCase();
+
+        if (/\.m3u8$/i.test(pathname)) {
+          try {
+            const result = await this.getStreams({ videoPageUrl: item.url });
+            const variants = result?.streams || [];
+
+            if (variants.length) {
+              return variants.map(stream => {
+                const height = Number(stream.height) || item.height || null;
+                const resolution = getResolutionLabel(stream) || item.resolution;
+                return {
+                  ...stream,
+                  name: [resolution, 'HLS', codecLabel].filter(Boolean).join(' · '),
+                  ...(height ? { height, resolution: height + 'p' } : {}),
+                };
+              });
+            }
+          } catch (error) {
+            logger.warn(
+              { url: item.url, error: error.message, codec: codecLabel },
+              'Eporner codec HLS extraction failed'
+            );
+          }
+
+          return [{
+            url: item.url,
+            type: Provider.TYPE,
+            name: [item.resolution, 'HLS', codecLabel].filter(Boolean).join(' · '),
+            ...(item.height ? { height: item.height, resolution: item.height + 'p' } : {}),
+            behaviorHints: { notWebReady: true },
+          }];
+        }
+
+        if (/\.mpd$/i.test(pathname)) {
+          return [{
+            url: item.url,
+            type: Provider.TYPE,
+            name: [item.resolution, 'DASH', codecLabel].filter(Boolean).join(' · '),
+            ...(item.height ? { height: item.height, resolution: item.height + 'p' } : {}),
+            behaviorHints: { notWebReady: true },
+          }];
+        }
+
+        if (/\.(?:mp4|webm|m4v)$/i.test(pathname)) {
+          const formatLabel = pathname.endsWith('.webm') ? 'WEBM' : 'MP4';
+          return [{
+            url: item.url,
+            type: Provider.TYPE,
+            name: [item.resolution, formatLabel, codecLabel].filter(Boolean).join(' · '),
+            ...(item.height ? { height: item.height, resolution: item.height + 'p' } : {}),
+            ...(formatLabel === 'WEBM'
+              ? { behaviorHints: { notWebReady: true } }
+              : {}),
+          }];
+        }
+
+        return [];
+      }));
+
+      return entryResults.flat();
+    })
+  );
+  streams.push(...codecResults.flat());
 
   return {
     streams: this.dedupeStreams(streams),

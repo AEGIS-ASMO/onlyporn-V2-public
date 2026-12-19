@@ -131,3 +131,105 @@ test('getStreams falls back to direct HLS URL when playlist fetch fails', async 
   assert.equal(result.streams[0].url, playlistUrl);
   assert.equal(result.streams[0].name, 'HLS');
 });
+test('handleStream returns every provider candidate ordered best-first', async () => {
+  const provider = new Provider('https://example.com', 'test-provider', 50);
+  provider.processStreams = async () => ({
+    streams: [
+      { type: 'movie', url: 'https://cdn.example.com/720.m3u8', name: 'HLS · 720p', height: 720 },
+      { type: 'movie', url: 'https://cdn.example.com/1080.mp4', name: 'MP4 · 1080p', height: 1080 },
+      { type: 'movie', url: 'https://cdn.example.com/1080.m3u8', name: 'HLS · 1080p', height: 1080 },
+    ],
+  });
+
+  const result = await provider.handleStream({
+    type: 'movie',
+    id: 'https://example.com/video',
+  });
+
+  assert.deepEqual(
+    result.streams.map(stream => stream.name),
+    ['HLS · 1080p', 'MP4 · 1080p', 'HLS · 720p']
+  );
+  assert.equal(result.streams.length, 3, 'Lower-quality fallback candidates must be retained');
+});
+
+test('catalog window returns a complete 100-item logical page across source pages', async () => {
+  const provider = new Provider('https://example.com', 'test-provider', 36);
+  const requestedPages = [];
+  const metas = await provider.collectCatalogWindow({
+    skip: 100,
+    pageSize: 100,
+    sourcePageSize: 36,
+    fetchPage: async page => {
+      requestedPages.push(page);
+      const start = (page - 1) * 36;
+      return Array.from({ length: 36 }, (_, index) => ({
+        id: 'https://example.com/video/' + (start + index),
+        name: 'Video ' + (start + index),
+      }));
+    },
+  });
+
+  assert.deepEqual(requestedPages, [3, 4, 5, 6]);
+  assert.equal(metas.length, 100);
+  assert.equal(metas[0].name, 'Video 100');
+  assert.equal(metas[99].name, 'Video 199');
+});
+
+test('catalog window can accumulate from the first page when source pages overlap', async () => {
+  const provider = new Provider('https://example.com', 'test-provider', 36);
+  const requestedPages = [];
+  const metas = await provider.collectCatalogWindow({
+    skip: 100,
+    pageSize: 100,
+    sourcePageSize: 36,
+    fromFirstPage: true,
+    fetchPage: async page => {
+      requestedPages.push(page);
+      const start = (page - 1) * 36;
+      const ids = Array.from({ length: 36 }, (_, index) => start + index);
+      if (page > 1) ids.unshift(start - 1);
+      return ids.map(id => ({
+        id: 'https://example.com/video/' + id,
+        name: 'Video ' + id,
+      }));
+    },
+  });
+
+  assert.deepEqual(requestedPages, [1, 2, 3, 4, 5, 6]);
+  assert.equal(metas.length, 100);
+  assert.equal(metas[0].name, 'Video 100');
+  assert.equal(metas[99].name, 'Video 199');
+});
+
+test('catalog window stops when a source page cannot add any new IDs', async () => {
+  const provider = new Provider('https://example.com', 'test-provider', 2);
+  let requestedPages = 0;
+  const repeated = [
+    { id: 'https://example.com/video/1' },
+    { id: 'https://example.com/video/2' },
+  ];
+
+  const metas = await provider.collectCatalogWindow({
+    pageSize: 5,
+    sourcePageSize: 2,
+    fromFirstPage: true,
+    fetchPage: async page => {
+      requestedPages += 1;
+      return page === 1 ? repeated : repeated;
+    },
+  });
+
+  assert.equal(requestedPages, 2);
+  assert.deepEqual(metas, repeated);
+});
+
+test('transformStream rejects credentialed URLs', () => {
+  assert.equal(
+    urlTestProvider.transformStream(
+      'https://example.com/',
+      { url: 'https://user:password@cdn.example.com/video.mp4' }
+    ),
+    null
+  );
+});

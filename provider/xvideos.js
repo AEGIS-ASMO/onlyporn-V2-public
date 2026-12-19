@@ -3,6 +3,7 @@ const logger = require('../logger');
 const { meta } = require('../model');
 const Provider = require('./provider');
 const { BoundedCache } = require('../utils/cache');
+const { orderStreams } = require('../utils/stream-order');
 
 const DEFAULT_POSTER =
   'https://thumb-cdn77.xvideos-cdn.com/default.jpg';
@@ -68,6 +69,73 @@ const REGEX = {
   thumbCdn: /(https:\/\/thumb-cdn\d+\.xvideos-cdn\.com\/[^'"]+xv_\d+_p\.avif)/,
   thumbSlide: /(https:\/\/thumb(?:-cdn\d+)?\.xvideos-cdn\.com\/[^'"]+xv_\d+_t\.jpg)/
 };
+
+function collectPlayerVideoSources(html, pageUrl, jsonContentUrl = null) {
+  const candidates = [
+    ['HLS', REGEX.videoHLS],
+    ['High', REGEX.videoHigh],
+    ['Low', REGEX.videoLow],
+  ];
+  const results = [];
+  const seen = new Set();
+
+  const add = (rawUrl, label) => {
+    if (typeof rawUrl !== 'string' || !rawUrl.trim()) return;
+
+    try {
+      const url = new URL(rawUrl.replace(/&amp;/gi, '&'), pageUrl);
+      if (
+        !['http:', 'https:'].includes(url.protocol) ||
+        url.username ||
+        url.password
+      ) return;
+
+      const pathname = url.pathname.toLowerCase();
+      const format =
+        pathname.endsWith('.m3u8') ? 'hls' :
+        pathname.endsWith('.mpd') ? 'dash' :
+        pathname.endsWith('.mp4') || pathname.endsWith('.m4v') ? 'mp4' :
+        pathname.endsWith('.webm') ? 'webm' :
+        null;
+
+      if (!format || seen.has(url.href)) return;
+
+      const qualityMatch = (pathname + ' ' + label).match(
+        /(?:^|[^0-9])(4320|2160|1440|1080|960|720|576|540|480|360|240|144)p?(?:$|[^a-z0-9])/i
+      );
+      const height = qualityMatch ? Number(qualityMatch[1]) : null;
+
+      results.push({
+        url: url.href,
+        format,
+        label,
+        ...(height ? { height, resolution: height + 'p' } : {}),
+      });
+      seen.add(url.href);
+    } catch {
+      // Ignore malformed player URLs.
+    }
+  };
+
+  const sourceHtml = String(html || '');
+  for (const [label, expression] of candidates) {
+    const match = sourceHtml.match(expression);
+    if (match?.[1]) add(match[1], label);
+  }
+
+  if (jsonContentUrl) add(jsonContentUrl, 'JSON-LD');
+  return results;
+}
+
+function streamFormatLabel(format) {
+  return ({
+    hls: 'HLS',
+    dash: 'DASH',
+    mp4: 'MP4',
+    webm: 'WEBM',
+  })[format] || 'STREAM';
+}
+
 
 class XvideosProvider extends Provider {
 
@@ -285,17 +353,11 @@ try {
   // JSON-LD is optional; continue with player URL extraction.
 }
 
-const videoMatch =
-  html.match(REGEX.videoHLS) ||
-  html.match(REGEX.videoHigh) ||
-  html.match(REGEX.videoLow);
-
-
-const videoPageUrl = videoMatch?.[1] || jsonContentUrl;
+const videoSources = collectPlayerVideoSources(html, id, jsonContentUrl);
+const videoPageUrl = videoSources[0]?.url || null;
 
 const isBroken =
-  !videoPageUrl &&
-  !jsonContentUrl &&
+  !videoSources.length &&
   !html.includes('html5player');
 
 if (isBroken) {
@@ -315,7 +377,8 @@ if (isBroken) {
       genres: []
     }
   ),
-  videoPageUrl: null
+  videoPageUrl: null,
+  videoSources: []
 };
 }
 
@@ -389,79 +452,103 @@ let background = resolvePoster(
 
   return {
     metaResponse,
-    videoPageUrl
+    videoPageUrl,
+    videoSources
   };
 }
 
   async processStreams({ id }) {
+    let metaData = metaCache.get(id);
 
-  let metaData = metaCache.get(id);
+    if (metaData === undefined) {
+      const html = await this.fetchHtml(id);
+      metaData = this.parseVideoPage({ id, html });
 
-if (metaData === undefined) {
-  const html = await this.fetchHtml(id);
+      if (
+        html &&
+        metaData?.metaResponse &&
+        metaData.metaResponse.name !== 'Unavailable Video'
+      ) {
+        metaCache.set(id, metaData);
+      }
+    }
 
-  metaData = this.parseVideoPage({
-    id,
-    html,
-  });
+    const sources = Array.isArray(metaData?.videoSources) && metaData.videoSources.length
+      ? metaData.videoSources
+      : (metaData?.videoPageUrl
+        ? [{ url: metaData.videoPageUrl, format: 'hls', label: 'Primary' }]
+        : []);
 
-  if (
-    html &&
-    metaData?.metaResponse &&
-    metaData.metaResponse.name !== 'Unavailable Video'
-  ) {
-    metaCache.set(id, metaData);
-  }
-}
+    const groups = await Promise.all(sources.map(async source => {
+      if (source.format === 'dash' || source.format === 'webm') {
+        const stream = this.transformStream(id, {
+          type: Provider.TYPE,
+          url: source.url,
+          name: [
+            this.getName().toUpperCase(),
+            streamFormatLabel(source.format),
+            source.height ? source.height + 'p' : source.label,
+          ].filter(Boolean).join(' · '),
+          ...(source.height ? { height: source.height, resolution: source.height + 'p' } : {}),
+          behaviorHints: { notWebReady: true },
+        });
+        return stream ? [stream] : [];
+      }
 
-  logger.debug({ videoPageUrl: metaData.videoPageUrl }, 'XVideos stream source');
+      try {
+        const result = await this.getStreams({ videoPageUrl: source.url });
+        let candidates = result?.streams || [];
 
-  let streamsResponse = await super.getStreams(metaData);
+        if (!candidates.length) {
+          candidates = [{
+            type: Provider.TYPE,
+            url: source.url,
+            name: source.format === 'hls' ? 'HLS' : 'MP4',
+            ...(source.height ? { height: source.height, resolution: source.height + 'p' } : {}),
+            ...(source.format === 'hls' ? { behaviorHints: { notWebReady: true } } : {}),
+          }];
+        }
 
-    /* =========================
-       NORMALIZE AND ORDER STREAMS
-    ========================= */
-    if (streamsResponse?.streams?.length) {
+        return candidates.map(stream => {
+          const height = Number(stream.height) || source.height || null;
+          const label = height ? height + 'p' : (source.label || stream.name || 'Unknown');
+          return {
+            ...stream,
+            name: [
+              this.getName().toUpperCase(),
+              streamFormatLabel(source.format),
+              label,
+            ].filter(Boolean).join(' · '),
+            ...(height ? { height, resolution: height + 'p', quality: height + 'p' } : {}),
+          };
+        });
+      } catch (error) {
+        logger.debug(
+          { provider: this.getName(), sourceFormat: source.format, error: error.message },
+          'Player source extraction failed; keeping source URL as a fallback'
+        );
+        return [{
+          type: Provider.TYPE,
+          url: source.url,
+          name: [
+            this.getName().toUpperCase(),
+            streamFormatLabel(source.format),
+            source.height ? source.height + 'p' : source.label || 'Unknown',
+          ].filter(Boolean).join(' · '),
+          ...(source.height ? { height: source.height, resolution: source.height + 'p' } : {}),
+          ...(source.format === 'hls' ? { behaviorHints: { notWebReady: true } } : {}),
+        }];
+      }
+    }));
 
-  streamsResponse.streams = streamsResponse.streams.map(s => {
+    const seen = new Set();
+    const streams = groups.flat().filter(stream => {
+      if (!stream?.url || seen.has(stream.url)) return false;
+      seen.add(stream.url);
+      return true;
+    });
 
-    // Use the declared resolution or a quality label from the URL.
-    const match = s.url?.match(/(\d{3,4})p/);
-const resolution =
-  s.resolution ||
-  (match ? match[1] + 'p' : null) ||
-  'unknown';
-
-    // Resolve relative source URLs against the video page.
-    let finalUrl = s.url;
-
-if (!s.url.startsWith('http') && metaData.videoPageUrl) {
-  const base = metaData.videoPageUrl.substring(
-    0,
-    metaData.videoPageUrl.lastIndexOf('/') + 1
-  );
-  finalUrl = base + s.url;
-}
-
-    return {
-      ...s,
-      url: finalUrl,
-      name: `XVideos ${resolution}`,
-      quality: resolution
-    };
-  });
-
-  // Sort streams from highest to lowest declared resolution.
-  streamsResponse.streams.sort((a, b) => {
-    const getNum = (r) => parseInt(r) || 0;
-    return getNum(b.quality) - getNum(a.quality);
-  });
-
-  return streamsResponse;
-}
-
-
-    return { streams: [] };
+    return { streams: orderStreams(streams) };
   }
 
 

@@ -424,44 +424,26 @@ class PornhubProvider extends Provider {
     }
 
     const skip = Math.max(0, Math.floor(Number(extra.skip) || 0));
-    const targetEnd = skip + this.limit;
-    const accumulated = [];
-    const seen = new Set();
+    const metas = await this.collectCatalogWindow({
+      skip,
+      pageSize: 100,
+      sourcePageSize: this.limit,
+      fromFirstPage: true,
+      fetchPage: async sourcePage => {
+        const pageUrl = new URL(baseUrl);
+        if (sourcePage > 1) {
+          pageUrl.searchParams.set('page', String(sourcePage));
+        }
 
-    for (
-      let sourcePage = 1;
-      accumulated.length < targetEnd && sourcePage <= 100;
-      sourcePage += 1
-    ) {
-      const pageUrl = new URL(baseUrl);
-      if (sourcePage > 1) {
-        pageUrl.searchParams.set('page', String(sourcePage));
-      }
-
-      const html = await this.fetchHtml(pageUrl.href);
-      if (!html) break;
-
-      const pageMetas = this.getCatalogMetas(html, pageUrl.href);
-      if (!pageMetas.length) break;
-
-      let added = 0;
-      for (const item of pageMetas) {
-        if (!item.id || seen.has(item.id)) continue;
-        seen.add(item.id);
-        accumulated.push(item);
-        added += 1;
-      }
-
-      if (!added) break;
-    }
-
-    const metas = accumulated.slice(skip, targetEnd);
+        const html = await this.fetchHtml(pageUrl.href);
+        return html ? this.getCatalogMetas(html, pageUrl.href) : [];
+      },
+    });
 
     logger.debug(
       {
         provider: this.getName(),
         skip,
-        sourceResults: accumulated.length,
         metasSize: metas.length,
       },
       'Pornhub catalog parsed'
@@ -484,7 +466,7 @@ class PornhubProvider extends Provider {
       definition &&
       typeof definition === 'object' &&
       definition.remote !== false &&
-      ['hls', 'mp4'].includes(String(definition.format || '').toLowerCase()) &&
+      ['hls', 'dash', 'mp4', 'webm'].includes(String(definition.format || '').toLowerCase()) &&
       typeof definition.videoUrl === 'string' &&
       definition.videoUrl.trim()
     ));
@@ -493,14 +475,18 @@ class PornhubProvider extends Provider {
   extractMediaSources(html, pageUrl) {
     const sources = {
       hls: [],
+      dash: [],
       mp4Endpoints: [],
       mp4: [],
+      webm: [],
     };
 
     const seen = {
       hls: new Set(),
+      dash: new Set(),
       mp4Endpoints: new Set(),
       mp4: new Set(),
+      webm: new Set(),
     };
 
     for (const definition of this.extractMediaDefinitions(html)) {
@@ -526,6 +512,32 @@ class PornhubProvider extends Provider {
         if (!seen.hls.has(parsed.href)) {
           seen.hls.add(parsed.href);
           sources.hls.push({ url: parsed.href, height });
+        }
+        continue;
+      }
+
+      if (
+        format === 'dash' &&
+        parsed.protocol === 'https:' &&
+        isPornhubCdnHost(parsed.hostname) &&
+        /\.mpd$/i.test(parsed.pathname)
+      ) {
+        if (!seen.dash.has(parsed.href)) {
+          seen.dash.add(parsed.href);
+          sources.dash.push({ url: parsed.href, height });
+        }
+        continue;
+      }
+
+      if (
+        format === 'webm' &&
+        parsed.protocol === 'https:' &&
+        isPornhubCdnHost(parsed.hostname) &&
+        /\.webm$/i.test(parsed.pathname)
+      ) {
+        if (!seen.webm.has(parsed.href)) {
+          seen.webm.add(parsed.href);
+          sources.webm.push({ url: parsed.href, height });
         }
         continue;
       }
@@ -643,33 +655,7 @@ class PornhubProvider extends Provider {
     if (!html) return { streams: [] };
 
     const sources = this.extractMediaSources(html, normalizedId);
-    const apiResponses = await Promise.all(
-      sources.mp4Endpoints.map(async endpoint => {
-        try {
-          return await this.fetchJson(endpoint, {
-            headers: {
-              Referer: normalizedId,
-              Origin: this.baseUrl,
-            },
-          });
-        } catch (error) {
-          logger.debug(
-            { host: (() => {
-              try { return new URL(endpoint).hostname; } catch { return ''; }
-            })(), error: error.message },
-            'Pornhub media API request failed'
-          );
-          return null;
-        }
-      })
-    );
-
-    const mp4Variants = [
-      ...sources.mp4,
-      ...apiResponses.flatMap(payload => this.parseApiVariants(payload, 'mp4')),
-    ];
-
-    const hlsGroups = await Promise.all(
+    const hlsGroupsPromise = Promise.all(
       sources.hls.map(async source => {
         let playlist = '';
 
@@ -735,6 +721,33 @@ class PornhubProvider extends Provider {
       })
     );
 
+    const apiResponses = await Promise.all(
+      sources.mp4Endpoints.map(async endpoint => {
+        try {
+          return await this.fetchJson(endpoint, {
+            headers: {
+              Referer: normalizedId,
+              Origin: this.baseUrl,
+            },
+          });
+        } catch (error) {
+          logger.debug(
+            { host: (() => {
+              try { return new URL(endpoint).hostname; } catch { return ''; }
+            })(), error: error.message },
+            'Pornhub media API request failed'
+          );
+          return null;
+        }
+      })
+    );
+
+    const mp4Variants = [
+      ...sources.mp4,
+      ...apiResponses.flatMap(payload => this.parseApiVariants(payload, 'mp4')),
+    ];
+    const hlsGroups = await hlsGroupsPromise;
+
     const collected = hlsGroups.flat().map(stream => ({
       stream,
       format: 'hls',
@@ -755,6 +768,25 @@ class PornhubProvider extends Provider {
       if (stream) collected.push({ stream, format: 'mp4' });
     }
 
+    for (const [format, variants] of [
+      ['dash', sources.dash],
+      ['webm', sources.webm],
+    ]) {
+      for (const source of variants) {
+        const height = source.height || null;
+        const suffix = height ? ' · ' + height + 'p' : '';
+        const stream = this.transformStream(normalizedId, {
+          type: Provider.TYPE,
+          url: source.url,
+          name: 'Pornhub · ' + format.toUpperCase() + suffix,
+          ...(height ? { height, resolution: height + 'p' } : {}),
+          behaviorHints: streamBehaviorHints,
+        });
+
+        if (stream) collected.push({ stream, format });
+      }
+    }
+
     const seen = new Set();
     const unique = collected.filter(({ stream }) => {
       if (!stream.url || seen.has(stream.url)) return false;
@@ -764,15 +796,17 @@ class PornhubProvider extends Provider {
 
     unique.sort((a, b) => (
       (b.stream.height || 0) - (a.stream.height || 0) ||
-      ({ hls: 0, mp4: 1 }[a.format] - { hls: 0, mp4: 1 }[b.format])
+      ({ hls: 0, dash: 1, mp4: 2, webm: 3 }[a.format] - { hls: 0, dash: 1, mp4: 2, webm: 3 }[b.format])
     ));
 
     logger.debug(
       {
         id: normalizedId,
         hlsSources: sources.hls.length,
+        dashSources: sources.dash.length,
         mp4Endpoints: sources.mp4Endpoints.length,
         mp4Sources: mp4Variants.length,
+        webmSources: sources.webm.length,
         playableStreams: unique.length,
       },
       'Pornhub streams extracted'

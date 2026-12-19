@@ -460,10 +460,12 @@ test('RedTube category pagination combines variable-sized source pages without d
     extra: { genre: 'Amateur', skip: 32 },
   });
 
-  assert.equal(result.metas.length, 32);
+  assert.equal(result.metas.length, 74);
   assert.deepEqual(requestedUrls, [
     'https://www.redtube.net/redtube/amateur',
     'https://www.redtube.net/redtube/amateur?page=2',
+    'https://www.redtube.net/redtube/amateur?page=3',
+    'https://www.redtube.net/redtube/amateur?page=4',
   ]);
 
   assert.deepEqual(
@@ -483,6 +485,10 @@ test('RedTube category pagination combines variable-sized source pages without d
   assert.equal(
     result.metas[31].id,
     'https://www.redtube.net/200000029'
+  );
+  assert.equal(
+    result.metas[73].id,
+    'https://www.redtube.net/300000035'
   );
 });
 
@@ -520,34 +526,34 @@ test('RedTube category pagination deduplicates repeated IDs across source pages'
     extra: { genre: 'Amateur', skip: 32 },
   });
 
-  assert.equal(result.metas.length, 32);
+  assert.equal(result.metas.length, 38);
   assert.equal(
     new Set(result.metas.map((item) => item.id)).size,
-    32
+    38
   );
 });
 
 test('RedTube search pagination uses direct 32-result website pages', async () => {
   const testProvider = createRedtube();
-  let requestedUrl;
+  const requestedUrls = [];
+  const pageHtml = `
+    <div class="videolist_results">
+      <div class="page_load_listing">
+        ${Array.from({ length: 32 }, (_, index) => `
+          <a
+            data-testid="plw_video_thumbnail_link"
+            href="/${600000001 + index}"
+          >
+            <img alt="Search result ${index}">
+          </a>
+        `).join('')}
+      </div>
+    </div>
+  `;
 
   testProvider.fetchHtml = async (url) => {
-    requestedUrl = url;
-
-    return `
-      <div class="videolist_results">
-        <div class="page_load_listing">
-          ${Array.from({ length: 32 }, (_, index) => `
-            <a
-              data-testid="plw_video_thumbnail_link"
-              href="/${600000001 + index}"
-            >
-              <img alt="Search result ${index}">
-            </a>
-          `).join('')}
-        </div>
-      </div>
-    `;
+    requestedUrls.push(url);
+    return pageHtml;
   };
 
   const result = await testProvider.handleCatalog({
@@ -556,9 +562,23 @@ test('RedTube search pagination uses direct 32-result website pages', async () =
     extra: { search: 'amateur', skip: 32 },
   });
 
-  assert.equal(
-    requestedUrl,
-    'https://www.redtube.net/?search=amateur&page=2'
-  );
+  assert.deepEqual(requestedUrls, [
+    'https://www.redtube.net/?search=amateur&page=2',
+    'https://www.redtube.net/?search=amateur&page=3',
+  ]);
   assert.equal(result.metas.length, 32);
+});
+
+test('RedTube accepts explicitly declared DASH and WebM alternatives from its CDN', () => {
+  const dash = provider.parseApiVariants([
+    { quality: '1080p', videoUrl: 'https://ev-ph.rdtcdn.com/manifest-1080p.mpd' },
+    { quality: '720p', videoUrl: 'https://outside.example/manifest-720p.mpd' },
+  ], 'dash');
+  const webm = provider.parseApiVariants([
+    { quality: '720p', videoUrl: 'https://ev-ph.rdtcdn.com/video-720p.webm' },
+    { quality: '480p', videoUrl: 'https://ev-ph.rdtcdn.com/video-480p.mp4' },
+  ], 'webm');
+
+  assert.deepEqual(dash.map(item => item.height), [1080]);
+  assert.deepEqual(webm.map(item => item.height), [720]);
 });

@@ -186,3 +186,17 @@ test('Tube8 preserves HLS and MP4 quality alternatives with playback headers', a
     item.behaviorHints.proxyHeaders.request.Origin === 'https://www.tube8.es'
   ));
 });
+
+test('Tube8 accepts explicitly declared DASH and WebM alternatives from its CDN', () => {
+  const dash = provider.parseApiVariants([
+    { quality: '1080', videoUrl: 'https://ev-ph.t8cdn.com/manifest-1080p.mpd' },
+    { quality: '720', videoUrl: 'https://outside.example/manifest-720p.mpd' },
+  ], 'dash');
+  const webm = provider.parseApiVariants([
+    { quality: '720', videoUrl: 'https://ev-ph.t8cdn.com/video-720p.webm' },
+    { quality: '480', videoUrl: 'https://ev-ph.t8cdn.com/video-480p.mp4' },
+  ], 'webm');
+
+  assert.deepEqual(dash.map(item => item.height), [1080]);
+  assert.deepEqual(webm.map(item => item.height), [720]);
+});

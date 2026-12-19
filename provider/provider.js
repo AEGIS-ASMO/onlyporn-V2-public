@@ -4,6 +4,7 @@ const { CookieJar } = require('tough-cookie');
 const m3u8 = require('m3u8-parser');
 const logger = require('../logger');
 const { BoundedCache } = require('../utils/cache');
+const { orderStreams } = require('../utils/stream-order');
 const {
   safeLookup,
   validateRedirectOptions,
@@ -384,11 +385,68 @@ maxRedirects: Math.min(
     return `${event}-${this.getName()}`;
   }
 
+  async collectCatalogWindow({
+    skip = 0,
+    pageSize = 100,
+    sourcePageSize = this.limit,
+    fromFirstPage = false,
+    maxSourcePages = 100,
+    fetchPage,
+  } = {}) {
+    if (typeof fetchPage !== 'function') return [];
+
+    const normalizedSkip = Math.max(0, Math.floor(Number(skip) || 0));
+    const normalizedPageSize = Math.max(1, Math.floor(Number(pageSize) || 100));
+    const normalizedSourcePageSize = Math.max(
+      1,
+      Math.floor(Number(sourcePageSize) || this.limit || Provider.LIMIT)
+    );
+    const firstSourcePage = fromFirstPage
+      ? 1
+      : Math.floor(normalizedSkip / normalizedSourcePageSize) + 1;
+    const offset = fromFirstPage
+      ? normalizedSkip
+      : normalizedSkip % normalizedSourcePageSize;
+    const requiredCount = offset + normalizedPageSize;
+    const accumulated = [];
+    const seen = new Set();
+
+    for (
+      let sourcePage = firstSourcePage, pagesFetched = 0;
+      pagesFetched < maxSourcePages && accumulated.length < requiredCount;
+      sourcePage += 1, pagesFetched += 1
+    ) {
+      const pageMetas = await fetchPage(sourcePage);
+      if (!Array.isArray(pageMetas) || pageMetas.length === 0) break;
+
+      let added = 0;
+      for (const item of pageMetas) {
+        if (!item?.id) continue;
+
+        const id = String(item.id);
+        if (seen.has(id)) continue;
+
+        seen.add(id);
+        accumulated.push(item);
+        added += 1;
+      }
+
+      // A repeated page cannot advance this logical result window.
+      if (added === 0) break;
+    }
+
+    return accumulated.slice(offset, offset + normalizedPageSize);
+  }
+
   async handleCatalog(args = {}) {
     if (args.type !== Provider.TYPE || !this.activate(args.id)) return { metas: [] };
 
     const extra = args.extra || {};
-    logger.debug({ provider: this.getName(), catalogId: args.id, extra: { ...extra, search: extra.search ? '[provided]' : undefined } }, 'handleCatalog');
+    logger.debug({
+      provider: this.getName(),
+      catalogId: args.id,
+      extra: { ...extra, search: extra.search ? '[provided]' : undefined },
+    }, 'handleCatalog');
 
     let url = this.getInitialUrl(args.id);
     if (extra.search) {
@@ -397,18 +455,41 @@ maxRedirects: Math.min(
       url = this.handleGenre({ ...args, extra });
     }
 
-    if (extra.skip != null && Number(extra.skip) > 0) {
-      const paginated = this.handlePagination(url, { ...args, extra });
-      url = appendQueryOrPath(url, paginated === url ? '' : paginated);
-    }
+    const skip = Math.max(0, Math.floor(Number(extra.skip) || 0));
+    const metas = await this.collectCatalogWindow({
+      skip,
+      pageSize: 100,
+      sourcePageSize: this.limit,
+      fetchPage: async sourcePage => {
+        let pageUrl = url;
 
-    const html = await this.fetchHtml(url);
-    const metas = this.getCatalogMetas.length >= 2
-      ? this.getCatalogMetas(html, url)
-      : this.getCatalogMetas(html);
+        if (sourcePage > 1) {
+          const paginated = this.handlePagination(url, {
+            ...args,
+            extra: {
+              ...extra,
+              skip: (sourcePage - 1) * this.limit,
+            },
+          });
+          pageUrl = appendQueryOrPath(
+            url,
+            paginated === url ? '' : paginated
+          );
+        }
 
-    logger.debug({ provider: this.getName(), metasSize: Array.isArray(metas) ? metas.length : 0 }, 'catalog parsed');
-    return { metas: Array.isArray(metas) ? metas : [] };
+        const html = await this.fetchHtml(pageUrl);
+        const pageMetas = this.getCatalogMetas(html);
+        return Array.isArray(pageMetas) ? pageMetas : [];
+      },
+    });
+
+    logger.debug({
+      provider: this.getName(),
+      metasSize: metas.length,
+      skip,
+    }, 'catalog parsed');
+
+    return { metas };
   }
 
   async handleMeta(args) {
@@ -438,17 +519,25 @@ maxRedirects: Math.min(
   }
 
   async handleStream(args) {
-
     const { id } = args;
 
-    if (args.type === Provider.TYPE && this.activate(id)) {
-
-      logger.info({ args }, 'handleStream');
-
-      return this.processStreams(args);
+    if (args.type !== Provider.TYPE || !this.activate(id)) {
+      return { streams: [] };
     }
 
-    return { streams: [] };
+    logger.info({ args }, 'handleStream');
+
+    const result = await this.processStreams(args);
+    if (!result || !Array.isArray(result.streams)) {
+      return { streams: [] };
+    }
+
+    // Return every verified candidate, ranked best-first. Stremio's stream
+    // protocol accepts an ordered list, not an automatic failover instruction.
+    return {
+      ...result,
+      streams: orderStreams(result.streams),
+    };
   }
 
   async processStreams({ id }) {
@@ -562,12 +651,16 @@ getStreams(meta) {
     return Promise.resolve({ streams: [] });
   }
 
-  // Handle direct MP4 URLs without downloading them as HTML.
-  if (/\.mp4$/i.test(playlistUrl.pathname)) {
+  // Handle direct file sources without downloading them as HTML.
+  const directExtension = playlistUrl.pathname.match(/\.(mp4|m4v|webm)$/i)?.[1]?.toLowerCase();
+  if (directExtension) {
     const stream = this.transformStream(playlistUrl.href, {
       type: Provider.TYPE,
       url: playlistUrl.href,
-      name: 'MP4',
+      name: directExtension === 'webm' ? 'WEBM' : 'MP4',
+      ...(directExtension === 'webm'
+        ? { behaviorHints: { notWebReady: true } }
+        : {}),
     });
 
     return Promise.resolve({
@@ -659,11 +752,15 @@ transformStream(baseUrl, stream) {
   try {
     const parsed = new URL(stream.url, baseUrl);
 
-    if (!['http:', 'https:'].includes(parsed.protocol)) {
+    if (
+      !['http:', 'https:'].includes(parsed.protocol) ||
+      parsed.username ||
+      parsed.password
+    ) {
       logger.warn({
         provider: this.getName(),
         protocol: parsed.protocol,
-      }, 'Rejected unsupported stream URL protocol');
+      }, 'Rejected unsupported or credentialed stream URL');
 
       return null;
     }
