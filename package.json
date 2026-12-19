@@ -7,7 +7,7 @@
     "start": "node server.js",
     "web": "LOG_ENABLED=true LOG_LEVEL=info npm start -- --launch",
     "app": "LOG_ENABLED=true LOG_LEVEL=info npm start -- --install",
-    "test": "npm run test:unit",
+    "test": "npm run test:all",
     "test:unit": "node --test utils/*.test.js provider/*.unit.test.js",
     "test:integration": "node scripts/run-provider-integration.js",
     "test:all": "npm run lint && npm run test:unit && npm run test:integration",
