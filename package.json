@@ -1,7 +1,7 @@
 {
   "name": "OnlyPorn",
   "version": "2.0.0",
-  "description": "Use your TV remote to its full potential!",
+  "description": "Stremio addon with searchable catalogs and stream integrations for supported adult video providers.",
   "license": "MIT",
   "scripts": {
     "start": "node server.js",
@@ -42,5 +42,6 @@
     "tmp": "0.2.7",
     "undici": "7.30.4",
     "qs": "6.16.2"
-  }
+  },
+  "private": true
 }
