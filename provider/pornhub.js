@@ -834,8 +834,11 @@ class PornhubProvider extends Provider {
       'Pornhub video'
     ).replace(/\s*[-|]\s*Pornhub(?:\.com)?\s*$/i, '');
 
+    const playerPoster = $(
+      '.mgp_videoWrapper .mgp_videoPoster picture img[src]'
+    ).first().attr('src');
     const poster = safeUrl(
-      metaMap['og:image'] || metaMap['twitter:image'],
+      playerPoster || metaMap['og:image'] || metaMap['twitter:image'],
       id
     );
     const description = cleanText(

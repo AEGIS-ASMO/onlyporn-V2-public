@@ -233,3 +233,54 @@ test('transformStream rejects credentialed URLs', () => {
     null
   );
 });
+
+
+test('getStreams preserves bandwidth metadata for HLS variants without resolution', async () => {
+  class BandwidthPlaylistProvider extends Provider {
+    constructor() {
+      super('https://example.com', 'test-provider', 50);
+    }
+
+    async fetchHtml() {
+      return [
+        '#EXTM3U',
+        '#EXT-X-STREAM-INF:BANDWIDTH=2800000',
+        'variant-bitrate/index.m3u8',
+      ].join('\n');
+    }
+  }
+
+  const provider = new BandwidthPlaylistProvider();
+  const result = await provider.getStreams({
+    videoPageUrl: 'https://cdn.example.com/master.m3u8',
+  });
+
+  assert.equal(result.streams.length, 1);
+  assert.equal(result.streams[0].name, '2800 kbps');
+  assert.equal(result.streams[0].bandwidth, 2800000);
+  assert.equal(result.streams[0].height, undefined);
+  assert.equal(result.streams[0].resolution, undefined);
+});
+
+
+test('request diagnostic observer reports rejected URLs without changing safe fallbacks', async () => {
+  const provider = new Provider('https://example.com/', 'test-provider', 50);
+  const events = [];
+  provider.requestDiagnosticObserver = event => events.push(event);
+
+  const html = await provider.fetchHtml('ftp://example.com/listing');
+  const json = await provider.fetchJson('file:///tmp/provider.json');
+
+  assert.equal(html, '');
+  assert.equal(json, null);
+  assert.deepEqual(events.map(event => [event.kind, event.outcome, event.reason]), [
+    ['html', 'rejected', 'unsupported protocol or URL credentials'],
+    ['json', 'rejected', 'unsupported protocol or URL credentials'],
+  ]);
+
+  provider.requestDiagnosticObserver = () => {
+    throw new Error('observer failure must be isolated');
+  };
+  assert.equal(await provider.fetchHtml('ftp://example.com/again'), '');
+  assert.equal(await provider.fetchJson('file:///tmp/again.json'), null);
+});

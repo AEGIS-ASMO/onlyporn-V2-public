@@ -2,6 +2,7 @@ const { load } = require('cheerio');
 const logger = require('../logger');
 const { meta } = require('../model');
 const Provider = require('./provider');
+const { getLargestSrcsetUrl, getMainRollPoster } = require('../utils/image-source');
 
 const YOUPORN_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122 Safari/537.36';
@@ -279,11 +280,17 @@ class YoupornProvider extends Provider {
 
         if (!title) return;
 
+        const sourceSrcsets = $image.closest('picture').find('source[srcset]')
+          .toArray()
+          .map(source => $(source).attr('srcset'));
         const poster = [
+          getLargestSrcsetUrl(
+            ...sourceSrcsets,
+            $image.attr('data-srcset'),
+            $image.attr('srcset')
+          ),
           $image.attr('data-src'),
           $image.attr('data-poster'),
-          $image.attr('data-srcset')
-            ?.split(',')[0]?.trim().split(/\s+/)[0],
           $image.attr('src'),
         ]
           .map((candidate) => safeUrl(candidate, pageUrl))
@@ -681,8 +688,14 @@ class YoupornProvider extends Provider {
       'YouPorn video'
     ).replace(/\s*[-|]\s*YouPorn\s*$/i, '');
 
+    const playerPoster =
+      $('.videoElementPoster[src]').first().attr('src') ||
+      $('.mgp_videoPoster picture img[src]').first().attr('src') ||
+      $('link[rel="preload"][as="image"][href]').first().attr('href') ||
+      getMainRollPoster(html);
+
     const poster = safeUrl(
-      metaMap['og:image'] || metaMap['twitter:image'],
+      playerPoster || metaMap['og:image'] || metaMap['twitter:image'],
       id
     );
 

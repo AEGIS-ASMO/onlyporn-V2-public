@@ -25,7 +25,7 @@ function parseHeight(value) {
   if (dimensions) return Number(dimensions[1]) || 0;
 
   const match = text.match(
-    new RegExp('(?:^|[^0-9])(' + QUALITY_HEIGHTS + ')(?:p)?(?:$|[^a-z0-9])', 'i')
+    new RegExp('(?:^|[^0-9])(' + QUALITY_HEIGHTS + ')p(?:$|[^a-z0-9])', 'i')
   );
   if (match) return Number(match[1]) || 0;
 
@@ -44,10 +44,13 @@ function getStreamHeight(stream) {
     if (height) return height;
   }
 
-  // Only use an explicit resolution token in the URL, never incidental ID digits.
-  const url = String(stream?.url || '');
-  const match = url.match(/(?:^|[._/-])(4320|2160|1440|1080|960|720|576|540|480|360|240|144)p(?:[._/?#-]|$)/i);
-  return match ? Number(match[1]) || 0 : 0;
+  // Parse only the URL path, which may contain an explicit p-suffixed
+  // quality token or declared pixel dimensions such as 1920x1080.
+  try {
+    return parseHeight(new URL(String(stream?.url || '')).pathname);
+  } catch {
+    return 0;
+  }
 }
 
 function getStreamFormat(stream) {
@@ -92,12 +95,23 @@ function orderStreams(streams) {
       format: getStreamFormat(stream),
       bandwidth: getStreamBandwidth(stream),
     }))
-    .sort((a, b) => (
-      b.height - a.height ||
-      FORMAT_PRIORITY[a.format] - FORMAT_PRIORITY[b.format] ||
-      b.bandwidth - a.bandwidth ||
-      a.index - b.index
-    ))
+    .sort((a, b) => {
+      const resolutionOrder = b.height - a.height;
+      if (resolutionOrder) return resolutionOrder;
+
+      // Compare measured bitrates before format only when both are known.
+      // Unknown bandwidth is not treated as zero-quality or as proof of
+      // superiority; format remains the deterministic fallback.
+      if (a.bandwidth && b.bandwidth && a.bandwidth !== b.bandwidth) {
+        return b.bandwidth - a.bandwidth;
+      }
+
+      return (
+        FORMAT_PRIORITY[a.format] - FORMAT_PRIORITY[b.format] ||
+        b.bandwidth - a.bandwidth ||
+        a.index - b.index
+      );
+    })
     .map(item => item.stream);
 }
 

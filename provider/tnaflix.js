@@ -2,35 +2,8 @@ const { load } = require('cheerio');
 const logger = require('../logger');
 const { meta } = require('../model');
 const Provider = require('./provider');
-
-const CATEGORY_SLUGS = {
-  'amateur porn': 'amateur-porn',
-  'anal & ass fucking': 'anal-porn',
-  'asian girls fucking': 'asian-porn',
-  'blowjobs & oral sex': 'blowjob-videos',
-  'hd porn': 'hd-videos',
-  'homemade porn': 'homemade-porn',
-  'creampie sex': 'creampie-videos',
-  'interracial porn': 'interracial-porn',
-  'japanese porn': 'japanese-porn',
-  'milf': 'milf-porn',
-  'pov sex videos': 'pov-porn',
-};
-
-const CATEGORY_OPTIONS = Object.keys(CATEGORY_SLUGS).map((value) =>
-  value.split(' ').map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(' ')
-);
-
-const DEFAULT_GENRES = [
-  'Featured',
-  'Most Recent',
-  'Top Rated',
-  ...CATEGORY_OPTIONS,
-  ...CATEGORY_OPTIONS.flatMap((category) => [
-    `${category} (Most Recent)`,
-    `${category} (Top Rated)`,
-  ]),
-];
+const { getCssBackgroundUrl, getLargestSrcsetUrl } = require('../utils/image-source');
+const { catalogEntries } = require('../catalog/tnaflix');
 
 const cleanText = (value = '') => String(value)
   .replace(/\u00a0/g, ' ')
@@ -170,10 +143,7 @@ function readJsonLd($) {
 
 class TnaflixProvider extends Provider {
   constructor() {
-    super('https://www.tnaflix.com', 'tnaflix', 48);
-    this.searchFormCache = null;
-    this.searchFormCacheExpiresAt = 0;
-    this.searchFormPending = null;
+    super('https://www.tnaflix.com', 'tnaflix', 60);
   }
 
   static create() {
@@ -181,7 +151,7 @@ class TnaflixProvider extends Provider {
   }
 
   getInitialUrl() {
-    return `${this.baseUrl}/`;
+    return `${this.baseUrl}/new`;
   }
 
   normalizePageUrl(value, baseUrl = this.baseUrl) {
@@ -200,124 +170,72 @@ class TnaflixProvider extends Provider {
     }
   }
 
-  async discoverSearchForm() {
-    const now = Date.now();
-
-    if (now < this.searchFormCacheExpiresAt) {
-      return this.searchFormCache;
-    }
-
-    if (this.searchFormPending) {
-      return this.searchFormPending;
-    }
-
-    const pending = (async () => {
-      const homepage = await this.fetchHtml(this.getInitialUrl());
-      if (!homepage) return null;
-
-      const $ = load(homepage);
-      const $input = $('input').filter((_, element) => {
-        const $element = $(element);
-        const descriptor = [
-          $element.attr('type'),
-          $element.attr('name'),
-          $element.attr('id'),
-          $element.attr('placeholder'),
-          $element.attr('aria-label'),
-        ].join(' ');
-        return /search/i.test(descriptor);
-      }).first();
-
-      const $form = $input.closest('form');
-      const method = ($form.attr('method') || 'get').toLowerCase();
-      const fieldName = $input.attr('name');
-
-      if (!$input.length || !$form.length || method !== 'get' || !fieldName) {
-        return null;
-      }
-
-      const action = $form.attr('action') || '/';
-      try {
-        const url = new URL(action, this.baseUrl);
-        if (!this.normalizePageUrl(url.href)) return null;
-        return { action: url.href, fieldName };
-      } catch {
-        return null;
-      }
-    })();
-
-    this.searchFormPending = pending;
-
-    try {
-      const form = await pending;
-      this.searchFormCache = form;
-      this.searchFormCacheExpiresAt = Date.now() + (form ? 5 * 60 * 1000 : 30 * 1000);
-      return form;
-    } finally {
-      if (this.searchFormPending === pending) {
-        this.searchFormPending = null;
-      }
-    }
-  }
-
-  async handleSearch(keyword) {
+  handleSearch(keyword) {
     const query = cleanText(keyword);
     if (!query) return this.getInitialUrl();
 
-    // Discover the site's GET search form once, then reuse its descriptor.
-    const form = await this.discoverSearchForm();
-    if (form) {
-      const url = new URL(form.action, this.baseUrl);
-      url.searchParams.set(form.fieldName, query);
-      return url.href;
-    }
-
-    // Legacy public search route remains the fallback.
-    const url = new URL('/search.php', this.baseUrl);
+    const url = new URL('/search', this.baseUrl);
     url.searchParams.set('what', query);
-    url.searchParams.set('category', '');
-    url.searchParams.set('sb', 'relevance');
-    url.searchParams.set('su', 'anytime');
-    url.searchParams.set('sd', 'all');
-    url.searchParams.set('dir', 'desc');
     return url.href;
   }
+
   handleGenre({ extra = {} } = {}) {
-    const raw = cleanText(extra.genre);
-    if (!raw || raw.toLowerCase() === 'featured') return this.getInitialUrl();
+    const selection = cleanText(extra.genre).toLowerCase();
+    if (!selection) return this.getInitialUrl();
 
-    const sortMatch = raw.match(/^(.*?)\s*\((most recent|top rated)\)$/i);
-    const categoryName = cleanText(sortMatch ? sortMatch[1] : raw).toLowerCase();
-    const sort = sortMatch ? sortMatch[2].toLowerCase().replace(/\s+/g, '-') : '';
+    const entry = catalogEntries.find(
+      item => cleanText(item.name).toLowerCase() === selection
+    );
 
-    if (categoryName === 'most recent') return `${this.baseUrl}/new`;
-    if (categoryName === 'top rated') return `${this.baseUrl}/toprated`;
-
-    const categorySlug = CATEGORY_SLUGS[categoryName];
-    if (!categorySlug) {
-      logger.debug({ provider: this.getName(), genre: raw }, 'Unknown TNAFlix category');
+    if (!entry) {
+      logger.debug(
+        { provider: this.getName(), genre: extra.genre },
+        'Unknown TNAFlix catalog selection'
+      );
       return this.getInitialUrl();
     }
 
-    return `${this.baseUrl}/${categorySlug}${sort ? `/${sort}` : ''}`;
+    if (entry.type === 'feed') {
+      return this.baseUrl + entry.path;
+    }
+
+    return this.baseUrl + '/' + entry.slug + '/most-recent';
   }
 
   handlePagination(url, { extra = {} } = {}) {
     const skip = Math.max(0, Number(extra.skip) || 0);
     const page = Math.floor(skip / this.limit) + 1;
-    if (page <= 1) return url;
 
     try {
-      const parsed = new URL(url);
+      const parsed = new URL(url, this.baseUrl);
+      const path = parsed.pathname.replace(/\/+$/, '') || '/';
 
-      // The older search endpoint uses a query-string page parameter.
-      if (parsed.pathname.endsWith('/search.php')) {
-        parsed.searchParams.set('page', String(page));
+      // Search keeps its query string and uses a 1-based page parameter.
+      if (path === '/search' || path === '/search.php') {
+        if (page <= 1) {
+          parsed.searchParams.delete('page');
+        } else {
+          parsed.searchParams.set('page', String(page));
+        }
         return parsed.href;
       }
 
-      const cleanPath = parsed.pathname.replace(/\/+$/, '').replace(/\/\d+$/, '');
-      parsed.pathname = `${cleanPath}/${page}`;
+      // Reset an existing numbered path when returning to the first page.
+      const basePath = path.replace(/\/\d+$/, '');
+
+      if (page <= 1) {
+        parsed.pathname = basePath || '/';
+        return parsed.href;
+      }
+
+      // The default newest feed has an explicit /new/{page} path.
+      if (basePath === '/' || basePath === '/new') {
+        parsed.pathname = '/new/' + page;
+        return parsed.href;
+      }
+
+      // Featured, Top Rated, and category routes retain their base path.
+      parsed.pathname = basePath + '/' + page;
       return parsed.href;
     } catch {
       return url;
@@ -343,6 +261,7 @@ class TnaflixProvider extends Provider {
       skip,
       pageSize: 100,
       sourcePageSize: this.limit,
+      fromFirstPage: true,
       fetchPage: async sourcePage => {
         const pageUrl = sourcePage > 1
           ? this.handlePagination(url, {
@@ -388,12 +307,19 @@ class TnaflixProvider extends Provider {
         $image = $card.find('img').first();
       }
 
+      const sourceSrcsets = $image.closest('picture').find('source[srcset]')
+        .toArray()
+        .map(source => $(source).attr('srcset'));
       const imageCandidates = [
+        getLargestSrcsetUrl(
+          ...sourceSrcsets,
+          $image.attr('data-srcset'),
+          $image.attr('srcset')
+        ),
         $image.attr('data-original'),
         $image.attr('data-src'),
         $image.attr('data-lazy-src'),
         $image.attr('data-thumb'),
-        $image.attr('srcset')?.split(',')[0]?.trim().split(/\s+/)[0],
         $image.attr('src'),
       ];
       const poster = imageCandidates
@@ -618,7 +544,16 @@ if (
       'TNAFlix video'
     ).replace(/\s*[-|]\s*TNAFlix(?:\.com)?\s*$/i, '');
 
+    const $player = $('video#video-player').first();
+    const playerPoster =
+      $player.attr('poster') ||
+      $player.attr('data-poster') ||
+      $('video[poster]').first().attr('poster') ||
+      $('video[data-poster]').first().attr('data-poster') ||
+      getCssBackgroundUrl($('.plyr__poster').first().attr('style'));
+
     const posterCandidate =
+      playerPoster ||
       metaMap['og:image'] ||
       metaMap['twitter:image'] ||
       (Array.isArray(videoJson.thumbnailUrl)
@@ -824,8 +759,6 @@ const genres = [...genreMap.values()];
   }
 }
 
-TnaflixProvider.CATEGORY_SLUGS = CATEGORY_SLUGS;
-TnaflixProvider.CATEGORY_OPTIONS = CATEGORY_OPTIONS;
-TnaflixProvider.GENRE_OPTIONS = DEFAULT_GENRES;
+TnaflixProvider.CATALOG_ENTRIES = catalogEntries;
 
 module.exports = TnaflixProvider.create;

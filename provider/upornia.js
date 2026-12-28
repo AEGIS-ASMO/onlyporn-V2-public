@@ -1,5 +1,7 @@
 'use strict';
 
+const { load } = require('cheerio');
+const { getCssBackgroundUrl } = require('../utils/image-source');
 const { meta } = require('../model');
 const logger = require('../logger');
 const Provider = require('./provider');
@@ -328,7 +330,7 @@ class UporniaProvider extends Provider {
     });
   }
 
-  parseMetadataVideo(video, fallbackId) {
+  parseMetadataVideo(video, fallbackId, pageHtml = '') {
     if (!video || typeof video !== 'object' || !/^\d+$/.test(String(video.video_id || ''))) {
       return {};
     }
@@ -339,7 +341,17 @@ class UporniaProvider extends Provider {
       (dir ? dir + '/' : '');
     const id = this.normalizePageUrl(candidate) || fallbackId;
     const title = cleanText(video.title) || 'Upornia video';
-    const poster = safeUrl(video.thumb || video.thumbsrc || '', id);
+
+    let playerPoster = null;
+    if (pageHtml) {
+      const $ = load(pageHtml);
+      const playerStyle =
+        $('.jw-preview').first().attr('style') ||
+        $('div.videoplayer').first().attr('style');
+      playerPoster = safeUrl(getCssBackgroundUrl(playerStyle) || '', id);
+    }
+
+    const poster = playerPoster || safeUrl(video.thumb || video.thumbsrc || '', id);
 
     const categories = objectValues(video.categories)
       .map(item => cleanText(item?.title)).filter(Boolean);
@@ -363,12 +375,23 @@ class UporniaProvider extends Provider {
     const endpoint = this.getMetadataApiUrl(this.getVideoId(normalizedId));
     if (!endpoint) return {};
 
-    const payload = await this.fetchJson(endpoint, {
-      headers: { Referer: normalizedId },
-    });
+    const [payload, pageHtml] = await Promise.all([
+      this.fetchJson(endpoint, {
+        headers: { Referer: normalizedId },
+      }),
+      this.fetchHtml(normalizedId).catch(error => {
+        logger.debug(
+          { provider: this.getName(), error: error.message },
+          'Upornia page artwork fetch failed; using API thumbnail'
+        );
+        return null;
+      }),
+    ]);
+
     return this.parseMetadataVideo(
       payload?.data?.video || payload?.video,
-      normalizedId
+      normalizedId,
+      pageHtml
     );
   }
 

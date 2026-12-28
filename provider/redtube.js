@@ -3,6 +3,7 @@ const { load } = require('cheerio');
 const logger = require('../logger');
 const { meta } = require('../model');
 const Provider = require('./provider');
+const { getLargestSrcsetUrl } = require('../utils/image-source');
 
 const REDTUBE_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122 Safari/537.36';
 
@@ -301,10 +302,18 @@ class RedtubeProvider extends Provider {
 
         const $image = $anchor.find('img').first();
 
+        const sourceSrcsets = $image.closest('picture').find('source[srcset]')
+          .toArray()
+          .map(source => $(source).attr('srcset'));
+        const largestResponsiveImage = getLargestSrcsetUrl(
+          ...sourceSrcsets,
+          $image.attr('data-srcset'),
+          $image.attr('srcset')
+        );
+
         const poster = [
+          largestResponsiveImage,
           $image.attr('data-src'),
-          $image.attr('data-srcset')
-            ?.split(',')[0]?.trim().split(/\s+/)[0],
           $image.attr('src'),
         ]
           .map((candidate) => safeUrl(candidate, pageUrl))
@@ -363,8 +372,11 @@ class RedtubeProvider extends Provider {
       'RedTube video'
     ).replace(/\s*[-|]\s*RedTube(?:\.com)?\s*$/i, '');
 
+    const playerPreload = $('link[rel="preload"][as="image"][href]')
+      .first()
+      .attr('href');
     const poster = safeUrl(
-      metaMap['og:image'] || metaMap['twitter:image'],
+      playerPreload || metaMap['og:image'] || metaMap['twitter:image'],
       id
     );
 

@@ -4,6 +4,7 @@ const { meta } = require('../model');
 const Provider = require('./provider');
 const { BoundedCache } = require('../utils/cache');
 const { orderStreams } = require('../utils/stream-order');
+const { getCssBackgroundUrl } = require('../utils/image-source');
 
 
 const META_TTL = 1000 * 60 * 10;
@@ -53,6 +54,20 @@ function isRetryableError(error) {
   return !error?.response && ['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'ECONNABORTED', 'ERR_NETWORK'].includes(error?.code);
 }
 
+function resolvePageImageUrl(value, baseUrl) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+
+  try {
+    const url = new URL(value, baseUrl);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+      return null;
+    }
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
 function isUsablePayload(url, body) {
   if (typeof body !== 'string' || !body.trim()) return false;
   let pathname = '';
@@ -76,6 +91,10 @@ class XhamsterProvider extends Provider {
 
   constructor() {
     super('https://xhamster.com', 'xhamster', 40);
+  }
+
+  shouldCollectCatalogFromFirstPage() {
+    return true;
   }
 
   static create() {
@@ -314,6 +333,25 @@ async fetchHtml(url) {
     if (!html || html.length < 1000) return [];
 
     const metadataList = [];
+    const $ = load(html);
+    const domPosterByPage = new Map();
+
+    $('.thumb-list__item a[href*="/videos/"], .video-thumb a[href*="/videos/"]').each((_, element) => {
+      const $anchor = $(element);
+      const pageUrl = resolvePageImageUrl($anchor.attr('href'), this.baseUrl);
+      const $image = $anchor.find('img').first();
+      if (!pageUrl || !$image.length) return;
+
+      // The sampled markup exposes its larger 1280x720 image in src
+      // and a smaller responsive candidate in srcset; keep the displayed src.
+      const rawPoster =
+        $image.attr('src') ||
+        $image.attr('data-src') ||
+        $image.attr('data-original') ||
+        getCssBackgroundUrl($image.attr('style'));
+      const poster = resolvePageImageUrl(rawPoster, this.baseUrl);
+      if (poster) domPosterByPage.set(pageUrl, poster);
+    });
 
     const match = html.match(/window\.initials\s*=\s*(\{.*?\});/s);
 
@@ -379,10 +417,10 @@ if (title.includes('virtual reality')) return;
         for (const v of videos) {
           if (seen.has(v.pageURL)) continue;
 
-          let poster = v.thumbURL || v.imageURL;
-          if (poster && !poster.startsWith('http')) {
-            poster = this.baseUrl + poster;
-          }
+          const pageUrl = resolvePageImageUrl(v.pageURL, this.baseUrl) || v.pageURL;
+          const poster =
+            domPosterByPage.get(pageUrl) ||
+            resolvePageImageUrl(v.thumbURL || v.imageURL, this.baseUrl);
 
           metadataList.push(
             new meta.MetaPreview(
@@ -408,8 +446,6 @@ if (title.includes('virtual reality')) return;
     }
 
     // Fall back to HTML parsing when embedded JSON is unavailable.
-    const $ = load(html);
-
     $('.thumb-list__item, .video-thumb').each((_, el) => {
       if (metadataList.length >= this.limit * 2) return false;
 
@@ -426,13 +462,13 @@ if (title.includes('virtual reality')) return;
 
       const $img = $a.find('img').first();
 
-      let poster =
+      const poster = resolvePageImageUrl(
+        $img.attr('src') ||
         $img.attr('data-src') ||
-        $img.attr('src');
-
-      if (poster && !poster.startsWith('http')) {
-        poster = this.baseUrl + poster;
-      }
+        $img.attr('data-original') ||
+        getCssBackgroundUrl($img.attr('style')),
+        this.baseUrl
+      );
 
       const titleRaw = $img.attr('alt') || $a.attr('title') || '';
 const titleLower = titleRaw.toLowerCase();
@@ -726,9 +762,30 @@ async getMetadata(args) {
     const json = this.parsePlayerPayload(html);
     if (!json) return {};
 
+    const $ = load(html);
     const title = json?.videoEntity?.title || json?.videoModel?.title;
     const description = json?.videoModel?.description || title;
-    const poster = json?.videoModel?.thumbURL;
+
+    const $preload = $('.xp-preload-image').first();
+    let playerPoster =
+      $preload.attr('src') ||
+      $preload.attr('data-src') ||
+      getCssBackgroundUrl($preload.attr('style')) ||
+      $('noscript video[poster]').first().attr('poster');
+
+    if (!playerPoster) {
+      $('noscript').each((_, element) => {
+        if (playerPoster) return;
+        const noscriptHtml = $(element).html() || $(element).text();
+        if (!noscriptHtml) return;
+        const $noscript = load(noscriptHtml);
+        playerPoster = $noscript('video[poster]').first().attr('poster') || null;
+      });
+    }
+
+    const poster =
+      resolvePageImageUrl(playerPoster, id) ||
+      resolvePageImageUrl(json?.videoModel?.thumbURL, id);
     const sources = this.extractMediaSources(json);
 
     return new meta.MetaResponse(

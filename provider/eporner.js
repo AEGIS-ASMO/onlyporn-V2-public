@@ -3,31 +3,14 @@ const logger = require('../logger');
 const { meta } = require('../model');
 const Provider = require('./provider');
 
-const genrePathMappings = {
-  '4k porn': '4k-porn',
-  'hd 1080p': 'hd-sex',
-  '60fps': '60fps',
-  'anal': 'anal',
-  'pov': 'pov',
-  'blowjob': 'blowjob',
-  'stepsister': 'stepsister',
-  'japanese': 'japanese',
-  'asian porn': 'asian',
-  'big tits': 'big-tits',
-  'stepmom': 'stepmom',
-  'family': 'family',
-  'creampie': 'creampie',
-  'hq porn': 'hq-porn',
-};
+const { categories, specialFeeds } = require('../catalog/eporner');
 
-const sortByMappings = {
-  'Most Recent': '',
-  'Weekly Top': 'SORT-top-weekly',
-  'Monthly Top': 'SORT-top-monthly',
-  'Most Viewed': 'SORT-most-viewed',
-  'Top Rated': 'SORT-top-rated',
-  'Longest': 'SORT-longest',
-};
+const genrePathMappings = new Map(
+  [...specialFeeds, ...categories].map(({ name, path }) => [
+    name.toLowerCase(),
+    path,
+  ])
+);
 
 const cleanText = (value) =>
   (value || '')
@@ -92,7 +75,7 @@ function getResolutionLabel(source, fallback = '') {
 
 class EpornerProvider extends Provider {
   constructor() {
-    super('https://www.eporner.com', 'eporner', 60);
+    super('https://www.eporner.com', 'eporner', 59);
   }
 
   static create() {
@@ -112,14 +95,9 @@ class EpornerProvider extends Provider {
   }
 
   /*
-   * GENRE
+   * GENRE AND FIXED FEEDS
    *
-   * Example:
-   * 4k Porn (Most Recent)
-   * -> /cat/4k-porn/
-   *
-   * 4k Porn (Top Rated)
-   * -> /cat/4k-porn/SORT-top-rated/
+   * Each selector label maps directly to one verified Eporner URL.
    */
 
   handleGenre({ extra = {} }) {
@@ -129,19 +107,9 @@ class EpornerProvider extends Provider {
       return `${this.baseUrl}/cat/all/`;
     }
 
-    let genreName = raw;
-    let sortName = 'Most Recent';
+    const path = genrePathMappings.get(raw.toLowerCase());
 
-    const match = raw.match(/^(.*?)\s*\((.*?)\)\s*$/);
-
-    if (match) {
-      genreName = cleanText(match[1]);
-      sortName = cleanText(match[2]);
-    }
-
-    const category = genrePathMappings[genreName.toLowerCase()];
-
-    if (!category) {
+    if (!path) {
       logger.warn(
         { genre: raw },
         'Eporner unknown genre'
@@ -150,11 +118,7 @@ class EpornerProvider extends Provider {
       return `${this.baseUrl}/cat/all/`;
     }
 
-    const sort = sortByMappings[sortName] ?? '';
-
-    return sort
-      ? `${this.baseUrl}/cat/${category}/${sort}/`
-      : `${this.baseUrl}/cat/${category}/`;
+    return `${this.baseUrl}${path}`;
   }
 
   /*
@@ -168,14 +132,29 @@ class EpornerProvider extends Provider {
       return '';
     }
 
-    const clean = url.replace(/\/+$/, '');
+    let pathname;
 
-    // Replace an existing page number.
-    if (/\/\d+$/.test(clean)) {
-      return `${clean.replace(/\/\d+$/, '')}/${page}/`;
+    try {
+      pathname = new URL(url, this.baseUrl).pathname.replace(/\/+$/, '');
+    } catch {
+      return '';
     }
 
-    return `${clean}/${page}/`;
+    // Eporner places Most Viewed's page number before the route name.
+    if (pathname === '/most-viewed' || pathname.endsWith('/most-viewed')) {
+      return `${this.baseUrl}/${page}/most-viewed/`;
+    }
+
+    // Other categories and curated feeds use the conventional trailing page.
+    const lastSlash = pathname.lastIndexOf('/');
+    const lastSegment = pathname.slice(lastSlash + 1);
+    if (/^\d+$/.test(lastSegment)) {
+      pathname = pathname.slice(0, lastSlash) + '/' + page;
+    } else {
+      pathname += '/' + page;
+    }
+
+    return `${this.baseUrl}${pathname}/`;
   }
 
   /*
@@ -282,8 +261,12 @@ class EpornerProvider extends Provider {
       'Eporner Video'
     );
 
+    const playerPoster =
+      $('video#EPvideo_html5_api[poster]').first().attr('poster') ||
+      $('.vjs-poster img[src]').first().attr('src');
+
     const poster = cleanUrl(
-      metaMap['og:image'],
+      playerPoster || metaMap['og:image'],
       this.baseUrl
     );
 

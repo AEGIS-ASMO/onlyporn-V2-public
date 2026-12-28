@@ -119,6 +119,20 @@ class Provider {
     return this.name;
   }
 
+  // Optional test hook. Observer failures must never affect provider requests.
+  reportRequestDiagnostic(event = {}) {
+    if (typeof this.requestDiagnosticObserver !== 'function') return;
+
+    try {
+      this.requestDiagnosticObserver({
+        provider: this.getName(),
+        ...event,
+      });
+    } catch {
+      // Diagnostics are observational only and cannot change runtime behaviour.
+    }
+  }
+
   activate(catalogId) {
     if (typeof catalogId !== 'string' || !catalogId) return false;
 
@@ -149,21 +163,44 @@ async fetchHtml(url, options = {}) {
   // Internal option used by providers with their own retry policy.
   const { throwOnError = false, ...axiosOptions } = options;
 
-  if (typeof url !== 'string' || !url.trim()) return '';
+  if (typeof url !== 'string' || !url.trim()) {
+    this.reportRequestDiagnostic({
+      kind: 'html',
+      method: 'GET',
+      url: String(url ?? ''),
+      outcome: 'rejected',
+      reason: 'empty or non-string URL',
+    });
+    return '';
+  }
 
   let parsedUrl;
 
   try {
     parsedUrl = new URL(url);
 
-if (
-  !['http:', 'https:'].includes(parsedUrl.protocol) ||
-  parsedUrl.username ||
-  parsedUrl.password
-) {
-  return '';
+    if (
+      !['http:', 'https:'].includes(parsedUrl.protocol) ||
+      parsedUrl.username ||
+      parsedUrl.password
+    ) {
+      this.reportRequestDiagnostic({
+        kind: 'html',
+        method: 'GET',
+        url: parsedUrl.href,
+        outcome: 'rejected',
+        reason: 'unsupported protocol or URL credentials',
+      });
+      return '';
     }
   } catch {
+    this.reportRequestDiagnostic({
+      kind: 'html',
+      method: 'GET',
+      url: String(url),
+      outcome: 'rejected',
+      reason: 'malformed URL',
+    });
     return '';
   }
 
@@ -209,6 +246,13 @@ maxRedirects: Math.min(
     const cached = responseCache.get(responseKey);
 
     if (cached !== undefined) {
+      this.reportRequestDiagnostic({
+        kind: 'html',
+        method: 'GET',
+        url: parsedUrl.href,
+        outcome: 'cache-hit',
+        data: cached,
+      });
       return cached;
     }
   }
@@ -217,6 +261,12 @@ maxRedirects: Math.min(
     `${responseKey}|throwOnError:${Boolean(throwOnError)}`;
 
   if (canDeduplicate && pending.has(key)) {
+    this.reportRequestDiagnostic({
+      kind: 'html',
+      method: 'GET',
+      url: parsedUrl.href,
+      outcome: 'shared-inflight-request',
+    });
     return pending.get(key);
   }
 
@@ -227,6 +277,20 @@ maxRedirects: Math.min(
           ? response.data
           : String(response.data ?? '');
 
+      this.reportRequestDiagnostic({
+        kind: 'html',
+        method: 'GET',
+        url: parsedUrl.href,
+        finalUrl: response.request?.res?.responseUrl ||
+          response.request?._redirectable?._currentUrl ||
+          response.config?.url,
+        outcome: 'response',
+        status: response.status,
+        statusText: response.statusText,
+        contentType: response.headers?.['content-type'],
+        data,
+      });
+
       if (data && canDeduplicate) {
         responseCache.set(responseKey, data);
       }
@@ -234,6 +298,22 @@ maxRedirects: Math.min(
       return data;
     })
     .catch(error => {
+      this.reportRequestDiagnostic({
+        kind: 'html',
+        method: 'GET',
+        url: parsedUrl.href,
+        finalUrl: error.response?.request?.res?.responseUrl ||
+          error.response?.request?._redirectable?._currentUrl ||
+          error.config?.url,
+        outcome: 'network-error',
+        status: error.response?.status,
+        statusText: error.response?.statusText,
+        code: error.code,
+        error: error.message,
+        contentType: error.response?.headers?.['content-type'],
+        data: error.response?.data,
+      });
+
       logger.warn({
         provider: this.getName(),
         host: parsedUrl.hostname,
@@ -264,21 +344,44 @@ maxRedirects: Math.min(
 
   
 async fetchJson(url, options = {}) {
-  if (typeof url !== 'string' || !url.trim()) return null;
+  if (typeof url !== 'string' || !url.trim()) {
+    this.reportRequestDiagnostic({
+      kind: 'json',
+      method: 'GET',
+      url: String(url ?? ''),
+      outcome: 'rejected',
+      reason: 'empty or non-string URL',
+    });
+    return null;
+  }
 
   let parsedUrl;
 
   try {
     parsedUrl = new URL(url);
 
-if (
-  !['http:', 'https:'].includes(parsedUrl.protocol) ||
-  parsedUrl.username ||
-  parsedUrl.password
-) {
-  return null;
-}
+    if (
+      !['http:', 'https:'].includes(parsedUrl.protocol) ||
+      parsedUrl.username ||
+      parsedUrl.password
+    ) {
+      this.reportRequestDiagnostic({
+        kind: 'json',
+        method: 'GET',
+        url: parsedUrl.href,
+        outcome: 'rejected',
+        reason: 'unsupported protocol or URL credentials',
+      });
+      return null;
+    }
   } catch {
+    this.reportRequestDiagnostic({
+      kind: 'json',
+      method: 'GET',
+      url: String(url),
+      outcome: 'rejected',
+      reason: 'malformed URL',
+    });
     return null;
   }
 
@@ -316,12 +419,49 @@ maxRedirects: Math.min(
   const canDeduplicate = !options.signal && !options.cancelToken;
 
   if (canDeduplicate && jsonPending.has(key)) {
+    this.reportRequestDiagnostic({
+      kind: 'json',
+      method: 'GET',
+      url: parsedUrl.href,
+      outcome: 'shared-inflight-request',
+    });
     return jsonPending.get(key);
   }
 
   const request = client.get(parsedUrl.href, requestOptions)
-    .then(response => response.data)
+    .then(response => {
+      this.reportRequestDiagnostic({
+        kind: 'json',
+        method: 'GET',
+        url: parsedUrl.href,
+        finalUrl: response.request?.res?.responseUrl ||
+          response.request?._redirectable?._currentUrl ||
+          response.config?.url,
+        outcome: 'response',
+        status: response.status,
+        statusText: response.statusText,
+        contentType: response.headers?.['content-type'],
+        data: response.data,
+      });
+      return response.data;
+    })
     .catch(error => {
+      this.reportRequestDiagnostic({
+        kind: 'json',
+        method: 'GET',
+        url: parsedUrl.href,
+        finalUrl: error.response?.request?.res?.responseUrl ||
+          error.response?.request?._redirectable?._currentUrl ||
+          error.config?.url,
+        outcome: 'network-error',
+        status: error.response?.status,
+        statusText: error.response?.statusText,
+        code: error.code,
+        error: error.message,
+        contentType: error.response?.headers?.['content-type'],
+        data: error.response?.data,
+      });
+
       logger.warn({
         provider: this.getName(),
         host: parsedUrl.hostname,
@@ -383,6 +523,10 @@ maxRedirects: Math.min(
   getAnalyticEvent(event, id) {
     if (id) return `${event}-${id}`;
     return `${event}-${this.getName()}`;
+  }
+
+  shouldCollectCatalogFromFirstPage() {
+    return false;
   }
 
   async collectCatalogWindow({
@@ -459,6 +603,7 @@ maxRedirects: Math.min(
     const metas = await this.collectCatalogWindow({
       skip,
       pageSize: 100,
+      fromFirstPage: this.shouldCollectCatalogFromFirstPage(args),
       sourcePageSize: this.limit,
       fetchPage: async sourcePage => {
         let pageUrl = url;

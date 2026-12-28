@@ -3,6 +3,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const dns = require('node:dns');
 
 const {
   isPublicAddress,
@@ -127,4 +128,29 @@ test('safeLookup accepts public IPv4 destinations', async () => {
 
   assert.equal(result.address, '8.8.8.8');
   assert.equal(result.family, 4);
+});
+
+test('safeLookup rejects a hostname when DNS returns both public and private addresses', async () => {
+  const originalLookup = dns.lookup;
+
+  dns.lookup = (_hostname, _options, callback) => {
+    callback(null, [
+      { address: '8.8.8.8', family: 4 },
+      { address: '127.0.0.1', family: 4 },
+    ]);
+  };
+
+  try {
+    await assert.rejects(
+      new Promise((resolve, reject) => {
+        safeLookup('mixed-answer.example', { all: true }, (error, addresses) => {
+          if (error) return reject(error);
+          resolve(addresses);
+        });
+      }),
+      { code: 'EACCES' }
+    );
+  } finally {
+    dns.lookup = originalLookup;
+  }
 });

@@ -2,6 +2,7 @@ const { load } = require('cheerio');
 const logger = require('../logger');
 const { meta } = require('../model');
 const Provider = require('./provider');
+const { getMainRollPoster } = require('../utils/image-source');
 
 const TUBE8_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122 Safari/537.36';
@@ -300,10 +301,10 @@ class Tube8Provider extends Provider {
         if (!title) return;
 
         const poster = [
-          $image.attr('data-poster'),
           $image.attr('data-src'),
-          $image.attr('data-original'),
           $image.attr('src'),
+          $image.attr('data-poster'),
+          $image.attr('data-original'),
         ]
           .map(candidate => safeUrl(candidate, pageUrl))
           .find(Boolean);
@@ -702,8 +703,14 @@ class Tube8Provider extends Provider {
       'Tube8 video'
     ).replace(/\s*[-|]\s*Tube8\s*$/i, '');
 
+    const playerPoster =
+      $('.videoElementPoster[src]').first().attr('src') ||
+      $('.mgp_videoPoster picture img[src]').first().attr('src') ||
+      $('link[rel="preload"][as="image"][href]').first().attr('href') ||
+      getMainRollPoster(html);
+
     const poster = safeUrl(
-      metaMap['og:image'] || metaMap['twitter:image'],
+      playerPoster || metaMap['og:image'] || metaMap['twitter:image'],
       id
     );
 
